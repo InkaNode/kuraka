@@ -86,10 +86,10 @@ index e9b084e..fa8f687 100644
          resolved.permissionPrefix,
          isCreateOnly(schema, resolved.permissionPrefix) ? 'Create' : 'Get',
 diff --git a/src/i18n/en.json b/src/i18n/en.json
-index 6b2917e..498961f 100644
+index 4e31894..1c0e79f 100644
 --- a/src/i18n/en.json
 +++ b/src/i18n/en.json
-@@ -763,5 +763,8 @@
+@@ -768,5 +768,8 @@
      "search": "Search",
      "searchLabel": "Search {{label}}",
      "noMatch": "No entries match “{{search}}”."

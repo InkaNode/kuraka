@@ -51,7 +51,7 @@ index 3a8255b..f9b78d4 100644
    }, [title]);
  }
 diff --git a/src/index.css b/src/index.css
-index 9f3f8c3..229ff29 100644
+index 325420b..465f2b4 100644
 --- a/src/index.css
 +++ b/src/index.css
 @@ -160,6 +160,34 @@
