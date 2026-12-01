@@ -66,6 +66,164 @@ You need a VPS with 2 GB of RAM or more, Docker with Compose, ports 25, 80, 443,
 - [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md): versions and commits
 
+## Versions
+
+### 0.4.0 (2026-12-01, current)
+
+Kuraka adds website live chat, WhatsApp by QR code or the official Cloud API, and Instagram and Facebook Messenger through Rizamo. Libredesk gains new automation and inbox controls, and Kuraka supports Stalwart `v1.2.x`.
+
+#### Kuraka
+
+- Manage Libredesk channels on existing helpdesks even when the image tag is current.
+- Connect and unlink Instagram and Facebook accounts through Rizamo and reply with text in Libredesk.
+- Pair WhatsApp by QR code or connect through the official Cloud API and configure its webhook.
+- Exchange text and media on QR-linked WhatsApp numbers, with replies and delivery and read marks.
+- Create and edit domain live chats with a pre-chat form, menu, team routing, offline handling and appearance settings.
+- Copy embed code or AI instructions. New chats use the public HTTPS helpdesk address and allow the domain and its subdomains.
+- View versions, updates, patches and customization in separate System cards, with automatic update refresh.
+
+#### Libredesk patches
+
+- End and reopen live chats, use **Waiting** when no agent is available, and skip repeat last-name prompts.
+- Manage rules with icons and switches, assign to the agent who acted, or unassign the agent.
+- Count business hours only in **Hours since** conditions, track tag age and require the event to have occurred.
+- Keep assigned agents on team transfers and configure instant Round robin assignment and pending checks.
+- Start new helpdesks with Monday to Friday business hours from 08:00 to 17:00.
+- Group conversations by status, use sort menu icons, collapse the sidebar and order team inboxes.
+- Fill tags with soft colours, set profile photos, show stable contact avatar colours, and collapse grouped activity events.
+- Group inboxes by client domain with channel icons, and drop resolved conversations from the list at once.
+- Number tickets from 1 and use the ticket number in conversation links and the list.
+- Translate all screens into Spanish and hide Kuraka-managed channel controls behind **Show all**.
+
+#### Stalwart and mail admin patches
+
+- Support Stalwart `v1.2.x` and update default role permissions on first start after upgrading.
+- Follow the browser language when the mail admin account is set to English. Server-provided form names stay in English.
+
+#### Deployment
+
+- Update the Stalwart web interface to `v2.1.1` before updating Stalwart to `v1.2.x`.
+- Configure the Kuraka WhatsApp and Rizamo endpoints in existing bundles and back up `whatsapp.db`.
+- Set the public Root URL on provisioned helpdesks and block releases when required database patches fail to apply.
+
+<details>
+<summary>Older versions</summary>
+
+### 0.3.2 (2026-11-16)
+
+This release fixes email threading and inbox names, updates Libredesk image tagging, and removes the Profile page.
+
+#### Kuraka
+
+- Sync mailbox display names to Libredesk inbox names and outgoing sender names.
+
+#### Libredesk patches
+
+- Render incoming email in the active theme, with a fade above **Expand** for long messages.
+- Remove **Account → Profile** and manage agent details in **Admin → Agents**.
+
+#### Deployment
+
+- Tag the Libredesk image by the last commit that changed its patches so **New patches** only appears when patches change.
+
+### 0.3.1 (2026-11-15)
+
+This release shows upstream versions in System, changes Libredesk image tags and adjusts email threads in dark mode.
+
+#### Kuraka
+
+- Show Libredesk `v2.9.2` and Stalwart web interface `v2.0.6`, with **New patches** for patch-only updates.
+
+#### Libredesk patches
+
+- Fade long emails to white above **Expand** in dark mode and fit the white box to the message width.
+
+#### Deployment
+
+- Publish upstream and `sha-<commit>` Libredesk tags and use immutable commit tags for installs, updates and rollbacks.
+
+#### Documentation
+
+- Add overview and architecture images and README sections on patches, updates and security.
+
+### 0.3.0 (2026-11-15)
+
+This release adds patched upstream builds and Libredesk automation conditions, and supports Stalwart `v1.1.x`.
+
+#### Kuraka
+
+- List Libredesk helpdesks by domain and explain **Waiting for Kuraka** in a tooltip.
+
+#### Libredesk patches
+
+- Add status icons, flat email threads and a client-grouped inbox switcher.
+- Add tag events and conditions for tags, contact details, channels and custom fields, with rule validation.
+
+#### Stalwart and mail admin patches
+
+- Support Stalwart `v1.1.x` and update default roles with passkey permissions on first start after upgrading.
+
+#### Deployment
+
+- Build Libredesk and Stalwart web interface patches in CI and publish the image and web interface ZIP.
+- Open upstream update pull requests daily and show skipped patches and their impact in System.
+
+### 0.2.0 (2026-11-05)
+
+This release adds a superadmin onboarding wizard that sets up domains, DNS, mailboxes and Libredesk.
+
+#### Kuraka
+
+- Create or select a client, add or import domains, and set up mailboxes, a tenant admin and a helpdesk.
+- Show generated passwords once and skip completed steps when onboarding is retried.
+- Choose the DNS provider from the domain's existing zone and create Cloudflare zones from the DNS tab.
+
+#### Deployment
+
+- Install and activate Libredesk without SSH and show installation progress in Kuraka.
+
+### 0.1.1 (2026-11-05)
+
+This release uses the Stalwart web interface fonts in Kuraka.
+
+#### Kuraka
+
+- Use Inter for text, Plus Jakarta Sans for headings and JetBrains Mono for code.
+
+### 0.1.0 (2026-11-04)
+
+The first release includes multi-tenant mail administration, Libredesk setup and managed updates.
+
+#### Kuraka
+
+- Manage tenants, domains, alias domains, mailboxes, aliases and quotas through the JMAP-backed API.
+- Use the English or Spanish panel, guided domain setup, in-app docs and Cloudflare DNS tools.
+- Inspect the mail queue, retry or cancel mail, and run IMAP migration jobs with progress and cancellation.
+- View Prometheus metrics and receive threshold and reachability alerts by webhook or email.
+- Use TOTP two-factor authentication, login rate limiting and an audit log of mutating actions.
+- Create and activate per-tenant helpdesks, create agent accounts and connect mailboxes with revocable app passwords.
+- Configure global or tenant branding for Kuraka, Stalwart and Libredesk.
+
+#### Libredesk patches
+
+- Apply customization through a Kuraka addon served by Caddy.
+
+#### Stalwart and mail admin patches
+
+- Apply customization to the official Stalwart web interface through a Kuraka addon.
+- Inspect and remove automatic Stalwart IP blocks and trust internal subnets.
+
+#### Deployment
+
+- Check for Kuraka, Stalwart, web interface and Libredesk updates, with rollback for timer-managed updates.
+- Show a Caddy maintenance page during Kuraka updates and gate upstream upgrades beyond the tested minor version.
+- Publish releases and tagged images through GitHub Actions, with Go, web and Stalwart integration checks.
+- Deploy Caddy, Stalwart and Kuraka from the bundle and provision helpdesks with HTTPS and Cloudflare CNAMEs.
+
+</details>
+
+See [CHANGELOG.md](CHANGELOG.md) for full details.
+
 ## Roadmap
 
 - **Other helpdesks:** connect mailboxes and live chats to helpdesks other than Libredesk.
