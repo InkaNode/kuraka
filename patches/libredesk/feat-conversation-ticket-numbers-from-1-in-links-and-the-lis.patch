@@ -1,0 +1,1888 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kuraka <kuraka@localhost>
+Date: Tue, 1 Dec 2026 13:42:27 -0500
+Subject: [PATCH] feat(conversation): ticket numbers from 1 in links and the
+ list
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Kuraka-Severity: required
+Kuraka-Missing-En: Ticket numbers start at 100 and conversation links use a long code instead of the ticket number.
+Kuraka-Missing-Es: Los números de ticket empiezan en 100 y los enlaces de las conversaciones usan un código largo en lugar del número.
+Kuraka-Adds-En: Tickets are numbered from 1 (existing ones are renumbered in order), links use the ticket number and the list shows it.
+Kuraka-Adds-Es: Los tickets se numeran desde 1 (los existentes se renumeran en orden), los enlaces usan el número del ticket y la lista lo muestra.
+---
+ cmd/conversation.go                           | 45 ++++++----
+ cmd/search.go                                 | 27 ++++--
+ cmd/search_test.go                            | 15 ++++
+ frontend/apps/main/src/api/index.js           |  2 +-
+ .../editor/ConversationReferenceList.vue      |  9 +-
+ .../editor/conversationReference.js           |  6 +-
+ .../editor/conversationReference.test.js      | 11 +--
+ .../editor/conversationReferenceExtension.js  |  4 +-
+ .../conversationReferenceExtension.test.js    |  2 +-
+ .../components/sidebar/NotificationPanel.vue  |  2 +-
+ .../src/composables/useInboxNavigation.js     | 10 +--
+ .../features/admin/ai/suggestionColumns.js    |  4 +-
+ .../src/features/admin/templates/defaults.js  | 14 +--
+ .../admin/templates/formSchema.test.js        |  7 +-
+ .../main/src/features/command/CommandBox.vue  |  6 +-
+ .../command/providers/useEntitySearch.js      |  9 +-
+ .../features/command/useGlobalShortcuts.js    |  5 +-
+ .../features/conversation/Conversation.vue    |  2 +-
+ .../conversation/WhatsAppConversationForm.vue | 10 ++-
+ .../list/ConversationListItem.vue             |  5 +-
+ .../sidebar/PreviousConversations.vue         |  2 +-
+ .../src/features/search/SearchResultItem.vue  |  5 +-
+ .../main/src/features/search/searchFilters.js |  2 +
+ .../src/features/search/searchFilters.test.js | 11 +++
+ frontend/apps/main/src/router/index.js        |  6 +-
+ frontend/apps/main/src/stores/conversation.js | 32 ++++---
+ .../apps/main/src/stores/conversation.test.js | 11 ++-
+ .../main/src/views/admin/ai/AISuggestions.vue |  8 +-
+ .../ConversationDetailView.test.js            | 48 +++++++++-
+ .../conversation/ConversationDetailView.vue   | 42 +++++----
+ .../apps/main/src/views/search/SearchView.vue | 23 +++--
+ i18n/en-US.json                               |  1 +
+ i18n/es-ES.json                               |  1 +
+ internal/conversation/conversation.go         | 90 ++++++++++---------
+ internal/conversation/models/models.go        | 17 ++--
+ internal/conversation/notification_test.go    |  2 +-
+ internal/conversation/queries.sql             |  1 +
+ internal/kuraka/migrate.go                    | 11 ++-
+ internal/migrations/kuraka_tickets.go         | 52 +++++++++++
+ internal/migrations/kuraka_tickets_test.go    | 79 ++++++++++++++++
+ internal/notification/channels/in_app.go      |  1 +
+ internal/notification/channels/push.go        |  7 +-
+ internal/notification/dispatcher_test.go      | 15 ++--
+ internal/notification/models/models.go        | 36 ++++----
+ internal/notification/queries.sql             |  2 +-
+ internal/search/queries.sql                   |  2 +-
+ internal/sla/sla.go                           | 13 +--
+ internal/template/template_test.go            |  2 +-
+ schema.sql                                    | 16 ++--
+ 49 files changed, 507 insertions(+), 226 deletions(-)
+ create mode 100644 cmd/search_test.go
+ create mode 100644 internal/migrations/kuraka_tickets.go
+ create mode 100644 internal/migrations/kuraka_tickets_test.go
+
+diff --git a/cmd/conversation.go b/cmd/conversation.go
+index d1ed95c2..08b01ac3 100644
+--- a/cmd/conversation.go
++++ b/cmd/conversation.go
+@@ -78,8 +78,9 @@ type createConversationRequest struct {
+ }
+ 
+ type whatsAppOpenConversationResponse struct {
+-	Exists bool   `json:"exists"`
+-	UUID   string `json:"uuid"`
++	Exists          bool   `json:"exists"`
++	UUID            string `json:"uuid"`
++	ReferenceNumber string `json:"reference_number"`
+ }
+ 
+ // handleGetAllConversations retrieves all conversations.
+@@ -362,11 +363,11 @@ func handleGetTeamUnassignedConversations(r *fastglue.Request) error {
+ 	})
+ }
+ 
+-// handleGetConversation retrieves a single conversation by it's UUID.
++// handleGetConversation retrieves a single conversation by UUID or ticket number.
+ func handleGetConversation(r *fastglue.Request) error {
+ 	var (
+ 		app   = r.Context.(*App)
+-		uuid  = r.RequestCtx.UserValue("uuid").(string)
++		key   = r.RequestCtx.UserValue("uuid").(string)
+ 		auser = r.RequestCtx.UserValue("user").(amodels.User)
+ 	)
+ 
+@@ -375,7 +376,12 @@ func handleGetConversation(r *fastglue.Request) error {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+ 
+-	conv, err := enforceConversationAccess(app, uuid, user)
++	// Kuraka: Both URL forms go through the same conversation access check.
++	uuid, reference := key, ""
++	if isTicketNumber(key) {
++		uuid, reference = "", key
++	}
++	conv, err := lookupConversationWithAccess(app, uuid, reference, user)
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+@@ -802,7 +808,11 @@ func handleUpdateContactCustomAttributes(r *fastglue.Request) error {
+ 
+ // enforceConversationAccess fetches the conversation and checks if the user has access to it.
+ func enforceConversationAccess(app *App, uuid string, user umodels.User) (*cmodels.Conversation, error) {
+-	conversation, err := app.conversation.GetConversation(0, uuid, "")
++	return lookupConversationWithAccess(app, uuid, "", user)
++}
++
++func lookupConversationWithAccess(app *App, uuid, reference string, user umodels.User) (*cmodels.Conversation, error) {
++	conversation, err := app.conversation.GetConversation(0, uuid, reference)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -949,15 +959,15 @@ func handleCreateConversation(r *fastglue.Request) error {
+ 		_, openUUID, lookupErr := app.conversation.GetLatestOpenConversationForContact(contactID, req.InboxID)
+ 		switch {
+ 		case lookupErr == nil:
+-			accessibleUUID, accessErr := accessibleConversationUUID(app, openUUID, user)
++			existing, accessErr := accessibleConversation(app, openUUID, user)
+ 			if accessErr != nil {
+ 				return sendErrorEnvelope(r, accessErr)
+ 			}
+ 			messageKey := "conversation.whatsapp.error.conversationExistsNoAccess"
+ 			var data map[string]any
+-			if accessibleUUID != "" {
++			if existing != nil {
+ 				messageKey = "conversation.whatsapp.error.conversationExists"
+-				data = map[string]any{"conversation_uuid": accessibleUUID}
++				data = map[string]any{"conversation_uuid": existing.UUID, "conversation_reference_number": existing.ReferenceNumber}
+ 			}
+ 			return sendErrorEnvelope(r, envelope.NewError(envelope.ConflictError, app.i18n.T(messageKey), data))
+ 		case !errors.Is(lookupErr, sql.ErrNoRows):
+@@ -1060,10 +1070,14 @@ func handleGetWhatsAppOpenConversation(r *fastglue.Request) error {
+ 	switch {
+ 	case err == nil:
+ 		resp.Exists = true
+-		resp.UUID, err = accessibleConversationUUID(app, uuid, user)
++		existing, err := accessibleConversation(app, uuid, user)
+ 		if err != nil {
+ 			return sendErrorEnvelope(r, err)
+ 		}
++		if existing != nil {
++			resp.UUID = existing.UUID
++			resp.ReferenceNumber = existing.ReferenceNumber
++		}
+ 	case !errors.Is(err, sql.ErrNoRows):
+ 		return sendErrorEnvelope(r, err)
+ 	}
+@@ -1193,13 +1207,14 @@ func localPhoneNumber(app *App, phone, dialCode string) (string, error) {
+ 	return local, nil
+ }
+ 
+-func accessibleConversationUUID(app *App, uuid string, user umodels.User) (string, error) {
+-	if _, err := enforceConversationAccess(app, uuid, user); err != nil {
++func accessibleConversation(app *App, uuid string, user umodels.User) (*cmodels.Conversation, error) {
++	conv, err := enforceConversationAccess(app, uuid, user)
++	if err != nil {
+ 		var accessErr envelope.Error
+ 		if errors.As(err, &accessErr) && accessErr.ErrorType == envelope.PermissionError {
+-			return "", nil
++			return nil, nil
+ 		}
+-		return "", err
++		return nil, err
+ 	}
+-	return uuid, nil
++	return conv, nil
+ }
+diff --git a/cmd/search.go b/cmd/search.go
+index 6793dd99..fad294ae 100644
+--- a/cmd/search.go
++++ b/cmd/search.go
+@@ -4,6 +4,7 @@ import (
+ 	"fmt"
+ 	"slices"
+ 	"strconv"
++	"strings"
+ 
+ 	amodels "github.com/abhinavxd/libredesk/internal/auth/models"
+ 	authzmodels "github.com/abhinavxd/libredesk/internal/authz/models"
+@@ -29,7 +30,7 @@ type searchPageResults struct {
+ }
+ 
+ func handleSearchConversations(r *fastglue.Request) error {
+-	app, user, term, err := searchTerm(r)
++	app, user, term, err := searchTerm(r, true)
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+@@ -45,7 +46,7 @@ func handleSearchConversations(r *fastglue.Request) error {
+ }
+ 
+ func handleSearchMessages(r *fastglue.Request) error {
+-	app, user, term, err := searchTerm(r)
++	app, user, term, err := searchTerm(r, false)
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+@@ -61,7 +62,7 @@ func handleSearchMessages(r *fastglue.Request) error {
+ }
+ 
+ func handleSearchContacts(r *fastglue.Request) error {
+-	app, _, term, err := searchTerm(r)
++	app, _, term, err := searchTerm(r, false)
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+@@ -73,7 +74,7 @@ func handleSearchContacts(r *fastglue.Request) error {
+ }
+ 
+ func handlePaginatedSearchConversations(r *fastglue.Request) error {
+-	app, user, q, err := searchInputs(r)
++	app, user, q, err := searchInputs(r, true)
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+@@ -94,7 +95,7 @@ func handlePaginatedSearchConversations(r *fastglue.Request) error {
+ }
+ 
+ func handlePaginatedSearchMessages(r *fastglue.Request) error {
+-	app, user, q, err := searchInputs(r)
++	app, user, q, err := searchInputs(r, false)
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+@@ -114,8 +115,8 @@ func handlePaginatedSearchMessages(r *fastglue.Request) error {
+ 	})
+ }
+ 
+-func searchInputs(r *fastglue.Request) (*App, amodels.User, smodels.Query, error) {
+-	app, user, term, err := searchTerm(r)
++func searchInputs(r *fastglue.Request, allowTicketNumber bool) (*App, amodels.User, smodels.Query, error) {
++	app, user, term, err := searchTerm(r, allowTicketNumber)
+ 	if err != nil {
+ 		return app, user, smodels.Query{}, err
+ 	}
+@@ -130,16 +131,26 @@ func searchInputs(r *fastglue.Request) (*App, amodels.User, smodels.Query, error
+ 	return app, user, query, nil
+ }
+ 
+-func searchTerm(r *fastglue.Request) (*App, amodels.User, string, error) {
++func searchTerm(r *fastglue.Request, allowTicketNumber bool) (*App, amodels.User, string, error) {
+ 	app := r.Context.(*App)
+ 	user, _ := r.RequestCtx.UserValue("user").(amodels.User)
+ 	term := string(r.RequestCtx.QueryArgs().Peek("query"))
++	// Kuraka: Exact ticket searches also work for one- and two-digit references.
++	if ticket := strings.TrimPrefix(strings.TrimSpace(term), "#"); allowTicketNumber && isTicketNumber(ticket) {
++		return app, user, ticket, nil
++	}
+ 	if len(term) < minSearchQueryLength {
+ 		return app, user, "", envelope.NewError(envelope.InputError, app.i18n.Ts("search.minQueryLength", "length", fmt.Sprintf("%d", minSearchQueryLength)), nil)
+ 	}
+ 	return app, user, term, nil
+ }
+ 
++func isTicketNumber(value string) bool {
++	return value != "" && value[0] != '0' && strings.IndexFunc(value, func(c rune) bool {
++		return c < '0' || c > '9'
++	}) == -1
++}
++
+ func searchLimit(r *fastglue.Request, max int) int {
+ 	limit, err := strconv.Atoi(string(r.RequestCtx.QueryArgs().Peek("limit")))
+ 	if err != nil || limit < 1 || limit > max {
+diff --git a/cmd/search_test.go b/cmd/search_test.go
+new file mode 100644
+index 00000000..cb010021
+--- /dev/null
++++ b/cmd/search_test.go
+@@ -0,0 +1,15 @@
++package main
++
++import "testing"
++
++func TestIsTicketNumber(t *testing.T) {
++	for value, want := range map[string]bool{
++		"1": true, "12": true, "9007199254740993": true,
++		"": false, "0": false, "012": false, "#12": false, "1a": false,
++		"2b092357-96d9-4718-88d4-9ef61cc7e7a0": false,
++	} {
++		if got := isTicketNumber(value); got != want {
++			t.Errorf("isTicketNumber(%q) = %v, want %v", value, got, want)
++		}
++	}
++}
+diff --git a/frontend/apps/main/src/api/index.js b/frontend/apps/main/src/api/index.js
+index 597a7a82..7462b880 100644
+--- a/frontend/apps/main/src/api/index.js
++++ b/frontend/apps/main/src/api/index.js
+@@ -353,7 +353,7 @@ const sendMessage = (uuid, data) =>
+       'Content-Type': 'application/json'
+     }
+   })
+-const getConversation = (uuid) => http.get(`/api/v1/conversations/${uuid}`, { abortOnRoute: true })
++const getConversation = (ticket) => http.get(`/api/v1/conversations/${encodeURIComponent(ticket)}`, { abortOnRoute: true })
+ const getConversationTranscript = (uuid) =>
+   http.get(`/api/v1/conversations/${uuid}/transcript`, { responseType: 'blob' })
+ const getContactPageVisits = (uuid) => http.get(`/api/v1/conversations/${uuid}/page-visits`, { abortOnRoute: true })
+diff --git a/frontend/apps/main/src/components/editor/ConversationReferenceList.vue b/frontend/apps/main/src/components/editor/ConversationReferenceList.vue
+index c199d358..7585f5f3 100644
+--- a/frontend/apps/main/src/components/editor/ConversationReferenceList.vue
++++ b/frontend/apps/main/src/components/editor/ConversationReferenceList.vue
+@@ -23,12 +23,8 @@
+     </button>
+   </div>
+   <div v-else class="conversation-reference-list bg-background border rounded-lg shadow-lg p-3">
+-    <span v-if="query.length < MIN_REFERENCE_QUERY_LENGTH" class="text-sm text-muted-foreground">
+-      {{
+-        $t('search.minQueryLength', {
+-          length: MIN_REFERENCE_QUERY_LENGTH
+-        })
+-      }}
++    <span v-if="!query.trim()" class="text-sm text-muted-foreground">
++      {{ $t('search.enterReferenceNumber') }}
+     </span>
+     <span v-else class="text-sm text-muted-foreground">{{
+       $t('globals.messages.noResultsFound')
+@@ -40,7 +36,6 @@
+ import StatusIcon from '@shared-ui/components/StatusIcon.vue'
+ import { useConversationStore } from '@main/stores/conversation'
+ import { ref, watch, nextTick } from 'vue'
+-import { MIN_REFERENCE_QUERY_LENGTH } from './conversationReference'
+ 
+ const props = defineProps({
+   items: { type: Array, default: () => [] },
+diff --git a/frontend/apps/main/src/components/editor/conversationReference.js b/frontend/apps/main/src/components/editor/conversationReference.js
+index 5f8cabdd..076f86e8 100644
+--- a/frontend/apps/main/src/components/editor/conversationReference.js
++++ b/frontend/apps/main/src/components/editor/conversationReference.js
+@@ -1,6 +1,6 @@
+ import api from '@main/api'
++import { isTicketSearch } from '@main/features/search/searchFilters'
+ 
+-export const MIN_REFERENCE_QUERY_LENGTH = 3
+ const SUGGESTION_LIMIT = 10
+ 
+ export const createLatestConversationSuggestionFetcher = (fetchSuggestions) => {
+@@ -15,13 +15,13 @@ export const createLatestConversationSuggestionFetcher = (fetchSuggestions) => {
+ 
+ export const getConversationSuggestions = async (query, search = api.searchConversations) => {
+   const reference = query.trim()
+-  if (reference.length < MIN_REFERENCE_QUERY_LENGTH) return []
++  if (!isTicketSearch(reference) || reference.startsWith('#')) return []
+ 
+   const response = await search({ query: reference, page_size: SUGGESTION_LIMIT })
+   return (response.data?.data?.results || [])
+     .filter((conversation) => conversation.reference_number === reference)
+     .map((conversation) => ({
+-      id: conversation.uuid,
++      id: conversation.reference_number,
+       label: conversation.reference_number,
+       subject: conversation.subject,
+       status: conversation.status
+diff --git a/frontend/apps/main/src/components/editor/conversationReference.test.js b/frontend/apps/main/src/components/editor/conversationReference.test.js
+index 3a43d76e..0cbe5b2d 100644
+--- a/frontend/apps/main/src/components/editor/conversationReference.test.js
++++ b/frontend/apps/main/src/components/editor/conversationReference.test.js
+@@ -4,9 +4,10 @@ import * as conversationReference from './conversationReference'
+ const { getConversationSuggestions } = conversationReference
+ 
+ describe('conversation reference suggestions', () => {
+-  it('does not search until three characters are entered', async () => {
++  it('does not search without a ticket number', async () => {
+     const search = vi.fn()
+-    await expect(getConversationSuggestions('10', search)).resolves.toEqual([])
++    await expect(getConversationSuggestions('', search)).resolves.toEqual([])
++    await expect(getConversationSuggestions('a', search)).resolves.toEqual([])
+     expect(search).not.toHaveBeenCalled()
+   })
+ 
+@@ -23,7 +24,7 @@ describe('conversation reference suggestions', () => {
+             },
+             {
+               uuid: 'conversation-uuid',
+-              reference_number: '108',
++              reference_number: '1',
+               subject: 'Payment failed',
+               status: 'Open'
+             }
+@@ -31,8 +32,8 @@ describe('conversation reference suggestions', () => {
+         }
+       }
+     })
+-    await expect(getConversationSuggestions('108', search)).resolves.toEqual([
+-      { id: 'conversation-uuid', label: '108', subject: 'Payment failed', status: 'Open' }
++    await expect(getConversationSuggestions('1', search)).resolves.toEqual([
++      { id: '1', label: '1', subject: 'Payment failed', status: 'Open' }
+     ])
+   })
+ 
+diff --git a/frontend/apps/main/src/components/editor/conversationReferenceExtension.js b/frontend/apps/main/src/components/editor/conversationReferenceExtension.js
+index 6b071f0a..66dfa443 100644
+--- a/frontend/apps/main/src/components/editor/conversationReferenceExtension.js
++++ b/frontend/apps/main/src/components/editor/conversationReferenceExtension.js
+@@ -1,7 +1,7 @@
+ import Mention from '@tiptap/extension-mention'
+ 
+-export const conversationReferenceHref = (uuid) =>
+-  `/inboxes/all/conversation/${encodeURIComponent(uuid)}`
++export const conversationReferenceHref = (ticket) =>
++  `/inboxes/all/conversation/${encodeURIComponent(ticket)}`
+ 
+ export const ConversationReference = Mention.extend({
+   name: 'conversationReference',
+diff --git a/frontend/apps/main/src/components/editor/conversationReferenceExtension.test.js b/frontend/apps/main/src/components/editor/conversationReferenceExtension.test.js
+index 9d5515ab..c9767b1c 100644
+--- a/frontend/apps/main/src/components/editor/conversationReferenceExtension.test.js
++++ b/frontend/apps/main/src/components/editor/conversationReferenceExtension.test.js
+@@ -7,7 +7,7 @@ import { conversationReferenceHref } from './conversationReferenceExtension'
+ 
+ describe('conversation reference editor extension', () => {
+   it('builds a root-relative conversation link', () => {
+-    expect(conversationReferenceHref('abc')).toBe('/inboxes/all/conversation/abc')
++    expect(conversationReferenceHref('9007199254740993')).toBe('/inboxes/all/conversation/9007199254740993')
+   })
+ 
+   it('round-trips a conversation reference through HTML in the conversation editor', () => {
+diff --git a/frontend/apps/main/src/components/sidebar/NotificationPanel.vue b/frontend/apps/main/src/components/sidebar/NotificationPanel.vue
+index f903dcc6..b222440a 100644
+--- a/frontend/apps/main/src/components/sidebar/NotificationPanel.vue
++++ b/frontend/apps/main/src/components/sidebar/NotificationPanel.vue
+@@ -194,7 +194,7 @@ const handleNotificationClick = async (notification) => {
+       name: 'inbox-conversation',
+       params: {
+         type: notification.notification_type === 'mention' ? 'mentioned' : 'assigned',
+-        uuid: notification.conversation_uuid
++        ticket: notification.conversation_reference_number || notification.conversation_uuid
+       },
+       query: notification.message_uuid ? { scrollTo: notification.message_uuid } : {}
+     })
+diff --git a/frontend/apps/main/src/composables/useInboxNavigation.js b/frontend/apps/main/src/composables/useInboxNavigation.js
+index 38c5861c..8afa6cf0 100644
+--- a/frontend/apps/main/src/composables/useInboxNavigation.js
++++ b/frontend/apps/main/src/composables/useInboxNavigation.js
+@@ -7,15 +7,15 @@ export function useInboxNavigation() {
+   const isMobile = useIsMobile()
+   const conversationStore = useConversationStore()
+ 
+-  const openConversationUUID = () =>
++  const openConversationTicket = () =>
+     !isMobile.value && conversationStore.isConversationOpen
+-      ? conversationStore.conversation.data?.uuid
++      ? conversationStore.conversation.data?.reference_number
+       : null
+ 
+   const navigate = (listName, params) => {
+-    const uuid = openConversationUUID()
+-    if (uuid) {
+-      return router.push({ name: `${listName}-conversation`, params: { ...params, uuid } })
++    const ticket = openConversationTicket()
++    if (ticket) {
++      return router.push({ name: `${listName}-conversation`, params: { ...params, ticket } })
+     }
+     return router.push({ name: listName, params })
+   }
+diff --git a/frontend/apps/main/src/features/admin/ai/suggestionColumns.js b/frontend/apps/main/src/features/admin/ai/suggestionColumns.js
+index a47b5756..2746f09b 100644
+--- a/frontend/apps/main/src/features/admin/ai/suggestionColumns.js
++++ b/frontend/apps/main/src/features/admin/ai/suggestionColumns.js
+@@ -1,7 +1,7 @@
+ import { h } from 'vue'
+ import TableDate from '@main/components/table/TableDate.vue'
+ 
+-const conversationHref = (uuid) => `/inboxes/all/conversation/${uuid}`
++const conversationHref = (ticket) => `/inboxes/all/conversation/${ticket}`
+ 
+ export const createSuggestionColumns = (t, { onReview } = {}) => [
+   {
+@@ -36,7 +36,7 @@ export const createSuggestionColumns = (t, { onReview } = {}) => [
+       return h(
+         'a',
+         {
+-          href: conversationHref(uuid),
++          href: conversationHref(ref || uuid),
+           target: '_blank',
+           class: 'text-foreground font-medium hover:underline'
+         },
+diff --git a/frontend/apps/main/src/features/admin/templates/defaults.js b/frontend/apps/main/src/features/admin/templates/defaults.js
+index 8ae1fa41..ca25031f 100644
+--- a/frontend/apps/main/src/features/admin/templates/defaults.js
++++ b/frontend/apps/main/src/features/admin/templates/defaults.js
+@@ -51,7 +51,7 @@ export const BUILT_IN_TEMPLATE_BODIES = {
+ </div>
+ 
+ <p>
+-    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.UUID }}">View Conversation</a>
++    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.ReferenceNumber }}">View Conversation</a>
+ </p>
+ 
+ <div>
+@@ -72,7 +72,7 @@ export const BUILT_IN_TEMPLATE_BODIES = {
+ </blockquote>
+ 
+ <p>
+-    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.UUID }}">View Conversation</a>
++    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.ReferenceNumber }}">View Conversation</a>
+ </p>
+ 
+ <div>
+@@ -93,7 +93,7 @@ export const BUILT_IN_TEMPLATE_BODIES = {
+ </blockquote>
+ 
+ <p>
+-    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.UUID }}">View Conversation</a>
++    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.ReferenceNumber }}">View Conversation</a>
+ </p>
+ 
+ <div>
+@@ -114,7 +114,7 @@ export const BUILT_IN_TEMPLATE_BODIES = {
+ </blockquote>
+ 
+ <p>
+-    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.UUID }}">View Conversation</a>
++    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.ReferenceNumber }}">View Conversation</a>
+ </p>
+ 
+ <div>
+@@ -133,7 +133,7 @@ export const BUILT_IN_TEMPLATE_BODIES = {
+ </p>
+ 
+ <p>
+-    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.UUID }}">View Conversation</a>
++    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.ReferenceNumber }}">View Conversation</a>
+ </p>
+ 
+ <p>
+@@ -152,7 +152,7 @@ export const BUILT_IN_TEMPLATE_BODIES = {
+ </p>
+ 
+ <p>
+-    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.UUID }}">View Conversation</a>
++    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.ReferenceNumber }}">View Conversation</a>
+ </p>
+ 
+ <p>
+@@ -168,7 +168,7 @@ export const BUILT_IN_TEMPLATE_BODIES = {
+ </blockquote>
+ 
+ <p>
+-<a href="{{ RootURL }}/inboxes/mentioned/conversation/{{ .Conversation.UUID }}?scrollTo={{ .Message.UUID }}">View Conversation</a>
++<a href="{{ RootURL }}/inboxes/mentioned/conversation/{{ .Conversation.ReferenceNumber }}?scrollTo={{ .Message.UUID }}">View Conversation</a>
+ </p>
+ 
+ <p>
+diff --git a/frontend/apps/main/src/features/admin/templates/formSchema.test.js b/frontend/apps/main/src/features/admin/templates/formSchema.test.js
+index a901a448..478e5fac 100644
+--- a/frontend/apps/main/src/features/admin/templates/formSchema.test.js
++++ b/frontend/apps/main/src/features/admin/templates/formSchema.test.js
+@@ -89,8 +89,11 @@ describe('built-in template defaults', () => {
+         'New reply from contact',
+         'New reply on participating conversation',
+         'Conversation reopened'
+-    ])('%s matches the upgrade default', name => {
+-        expect(upgradeBodies.get(name)).toBe(BUILT_IN_TEMPLATE_BODIES[name])
++    ])('%s matches the upgrade default after the ticket link migration', name => {
++        expect(upgradeBodies.get(name).replace(
++            '/conversation/{{ .Conversation.UUID }}',
++            '/conversation/{{ .Conversation.ReferenceNumber }}'
++        )).toBe(BUILT_IN_TEMPLATE_BODIES[name])
+     })
+ 
+     test.each(Object.keys(BUILT_IN_TEMPLATE_BODIES).filter(name => name !== 'CSAT request'))(
+diff --git a/frontend/apps/main/src/features/command/CommandBox.vue b/frontend/apps/main/src/features/command/CommandBox.vue
+index 085e101f..fb0565ee 100644
+--- a/frontend/apps/main/src/features/command/CommandBox.vue
++++ b/frontend/apps/main/src/features/command/CommandBox.vue
+@@ -145,7 +145,7 @@ import { useConversationCommands } from './providers/useConversationCommands'
+ import { useListCommands } from './providers/useListCommands'
+ import { useBulkCommands } from './providers/useBulkCommands'
+ import { useContactCommands } from './providers/useContactCommands'
+-import { useEntitySearch, ENTITY_SEARCH_MIN_LENGTH } from './providers/useEntitySearch'
++import { useEntitySearch, canSearchEntities } from './providers/useEntitySearch'
+ 
+ const { t } = useI18n()
+ const emitter = useEmitter()
+@@ -193,7 +193,7 @@ const asyncSource = () => {
+   const term = searchTerm.value.trim()
+   const group = parentCommand.value
+   if (group?.search) return () => group.search(term)
+-  if (!parent.value && term.length >= ENTITY_SEARCH_MIN_LENGTH) {
++  if (!parent.value && canSearchEntities(term)) {
+     return () => entitySearch.search(term)
+   }
+   return null
+@@ -279,7 +279,7 @@ const filterFunction = (values, term) => {
+ }
+ 
+ const emptyText = computed(() =>
+-  !parent.value && searchTerm.value.trim().length < ENTITY_SEARCH_MIN_LENGTH
++  !parent.value && !canSearchEntities(searchTerm.value.trim())
+     ? t('command.noCommandAvailable')
+     : t('globals.messages.noResultsFound')
+ )
+diff --git a/frontend/apps/main/src/features/command/providers/useEntitySearch.js b/frontend/apps/main/src/features/command/providers/useEntitySearch.js
+index a2c5896f..df2437ab 100644
+--- a/frontend/apps/main/src/features/command/providers/useEntitySearch.js
++++ b/frontend/apps/main/src/features/command/providers/useEntitySearch.js
+@@ -4,9 +4,11 @@ import { useConversationStore } from '@main/stores/conversation'
+ import { useUserStore } from '@main/stores/user'
+ import { permissions as perms } from '@main/constants/permissions'
+ import api from '@main/api'
++import { isTicketSearch } from '@main/features/search/searchFilters'
+ import { SECTIONS } from '../sections'
+ 
+ export const ENTITY_SEARCH_MIN_LENGTH = 3
++export const canSearchEntities = (term) => term.length >= ENTITY_SEARCH_MIN_LENGTH || isTicketSearch(term)
+ 
+ const RESULT_LIMIT = 10
+ 
+@@ -43,13 +45,16 @@ export function useEntitySearch() {
+       run: () =>
+         router.push({
+           name: 'inbox-conversation',
+-          params: { type: 'assigned', uuid: conversation.uuid }
++          params: { type: 'assigned', ticket: conversation.reference_number }
+         })
+     }))
+   }
+ 
+   const search = async (term) => {
+-    const results = await Promise.allSettled([searchContacts(term), searchConversations(term)])
++    const results = await Promise.allSettled([
++      term.length >= ENTITY_SEARCH_MIN_LENGTH ? searchContacts(term) : [],
++      searchConversations(term)
++    ])
+     return results.flatMap((result) => (result.status === 'fulfilled' ? result.value : []))
+   }
+ 
+diff --git a/frontend/apps/main/src/features/command/useGlobalShortcuts.js b/frontend/apps/main/src/features/command/useGlobalShortcuts.js
+index 83a75c65..1fb4cc1e 100644
+--- a/frontend/apps/main/src/features/command/useGlobalShortcuts.js
++++ b/frontend/apps/main/src/features/command/useGlobalShortcuts.js
+@@ -44,11 +44,12 @@ export function useGlobalShortcuts() {
+   const stepConversation = (step) => () => {
+     if (!conversationOpen() || !String(route.name).endsWith('-conversation')) return false
+     const list = conversationStore.conversationsList
+-    const index = list.findIndex((c) => c.uuid === route.params.uuid)
++    const { ticket } = route.params
++    const index = list.findIndex((c) => c.reference_number === ticket || c.uuid === ticket)
+     if (index === -1) return false
+     const next = list[index + step]
+     if (!next) return false
+-    router.push({ name: route.name, params: { ...route.params, uuid: next.uuid } })
++    router.push({ name: route.name, params: { ...route.params, ticket: next.reference_number } })
+     return true
+   }
+ 
+diff --git a/frontend/apps/main/src/features/conversation/Conversation.vue b/frontend/apps/main/src/features/conversation/Conversation.vue
+index 8399e949..c08aa3c7 100644
+--- a/frontend/apps/main/src/features/conversation/Conversation.vue
++++ b/frontend/apps/main/src/features/conversation/Conversation.vue
+@@ -148,7 +148,7 @@ const canCompose = computed(
+ // Each detail route is `<list route name>-conversation`.
+ const goBackToList = () => {
+   const listName = String(route.name).replace(/-conversation$/, '')
+-  const { uuid, ...params } = route.params
++  const { ticket, ...params } = route.params
+   const target = router.resolve({ name: listName, params })
+   if (window.history.state?.back?.split('?')[0] === target.path) router.back()
+   else router.push(target)
+diff --git a/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue b/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
+index 92f2a410..498ff379 100644
+--- a/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
++++ b/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
+@@ -333,13 +333,14 @@ watch([selectedContact, inboxId], async ([contact, inbox]) => {
+   }
+ })
+ 
+-const goToConversation = (uuid) => {
++const goToConversation = (ticket) => {
+   draft.value = null
+   emit('close')
+-  router.push({ name: 'inbox-conversation', params: { uuid, type: 'assigned' } })
++  router.push({ name: 'inbox-conversation', params: { ticket, type: 'assigned' } })
+ }
+ 
+-const openExistingConversation = () => goToConversation(existingConversation.value.uuid)
++const openExistingConversation = () =>
++  goToConversation(existingConversation.value.reference_number || existingConversation.value.uuid)
+ 
+ const hasContact = computed(() => {
+   if (selectedContact.value) return true
+@@ -399,7 +400,8 @@ const createConversation = async () => {
+       variant: 'destructive',
+       description: err.message
+     })
+-    if (err.data?.conversation_uuid) goToConversation(err.data.conversation_uuid)
++    const ticket = err.data?.conversation_reference_number || err.data?.conversation_uuid
++    if (ticket) goToConversation(ticket)
+   } finally {
+     loading.value = false
+   }
+diff --git a/frontend/apps/main/src/features/conversation/list/ConversationListItem.vue b/frontend/apps/main/src/features/conversation/list/ConversationListItem.vue
+index a7841029..0a1141ef 100644
+--- a/frontend/apps/main/src/features/conversation/list/ConversationListItem.vue
++++ b/frontend/apps/main/src/features/conversation/list/ConversationListItem.vue
+@@ -60,6 +60,9 @@
+                   <TooltipContent>{{ contactFullName }}</TooltipContent>
+                 </Tooltip>
+                 <div :class="INDICATOR_GROUP_CLASS">
++                  <span class="shrink-0 whitespace-nowrap text-xs text-muted-foreground tabular-nums" :title="t('globals.terms.referenceNumber')">
++                    #{{ conversation.reference_number }}
++                  </span>
+                   <Tooltip>
+                     <TooltipTrigger as-child>
+                       <component
+@@ -248,7 +251,7 @@ const conversationRoute = computed(() => {
+   return {
+     name: baseRoute,
+     params: {
+-      uuid: props.conversation.uuid,
++      ticket: props.conversation.reference_number,
+       ...(baseRoute === 'team-inbox-conversation' && { teamID: route.params.teamID }),
+       ...(baseRoute === 'view-inbox-conversation' && { viewID: route.params.viewID })
+     },
+diff --git a/frontend/apps/main/src/features/conversation/sidebar/PreviousConversations.vue b/frontend/apps/main/src/features/conversation/sidebar/PreviousConversations.vue
+index 2e499861..43b3dcbc 100644
+--- a/frontend/apps/main/src/features/conversation/sidebar/PreviousConversations.vue
++++ b/frontend/apps/main/src/features/conversation/sidebar/PreviousConversations.vue
+@@ -16,7 +16,7 @@
+         name: $route.name,
+         params: {
+           ...$route.params,
+-          uuid: conversation.uuid
++          ticket: conversation.reference_number
+         }
+       }"
+       class="block p-2 rounded-md"
+diff --git a/frontend/apps/main/src/features/search/SearchResultItem.vue b/frontend/apps/main/src/features/search/SearchResultItem.vue
+index 68a7b37e..aaadd04a 100644
+--- a/frontend/apps/main/src/features/search/SearchResultItem.vue
++++ b/frontend/apps/main/src/features/search/SearchResultItem.vue
+@@ -1,6 +1,6 @@
+ <template>
+   <router-link
+-    :to="{ name: 'inbox-conversation', params: { uuid: conversationUUID, type: 'assigned' } }"
++    :to="{ name: 'inbox-conversation', params: { ticket: referenceNumber, type: 'assigned' } }"
+     class="flex gap-4 px-5 py-4 hover:bg-accent/40 transition-colors"
+   >
+     <Avatar class="w-10 h-10 rounded-full shrink-0 mt-0.5">
+@@ -115,9 +115,6 @@ const fullName = (person) => [person?.first_name, person?.last_name].filter(Bool
+ const initials = (name) => (name || '?').substring(0, 2).toUpperCase()
+ 
+ const isConversation = computed(() => props.type === 'conversations')
+-const conversationUUID = computed(() =>
+-  isConversation.value ? props.item.uuid : props.item.conversation_uuid
+-)
+ const referenceNumber = computed(() =>
+   isConversation.value ? props.item.reference_number : props.item.conversation_reference_number
+ )
+diff --git a/frontend/apps/main/src/features/search/searchFilters.js b/frontend/apps/main/src/features/search/searchFilters.js
+index 7354e463..c7c42ca2 100644
+--- a/frontend/apps/main/src/features/search/searchFilters.js
++++ b/frontend/apps/main/src/features/search/searchFilters.js
+@@ -2,6 +2,8 @@ export const FILTER_KEYS = ['status', 'priority', 'inbox', 'assignee', 'team', '
+ 
+ export const UNASSIGNED = 'none'
+ 
++export const isTicketSearch = (query) => /^#?[1-9][0-9]*$/.test(query.trim())
++
+ export const emptyFilters = () => ({
+   status: '',
+   priority: '',
+diff --git a/frontend/apps/main/src/features/search/searchFilters.test.js b/frontend/apps/main/src/features/search/searchFilters.test.js
+index 0def0d42..e01371c0 100644
+--- a/frontend/apps/main/src/features/search/searchFilters.test.js
++++ b/frontend/apps/main/src/features/search/searchFilters.test.js
+@@ -4,6 +4,7 @@ import {
+   filtersFromQuery,
+   queryFromFilters,
+   hasActiveFilters,
++  isTicketSearch,
+   toFiltersJSON,
+   UNASSIGNED
+ } from './searchFilters'
+@@ -57,3 +58,13 @@ describe('searchFilters', () => {
+     expect(toFiltersJSON(emptyFilters())).toBe('')
+   })
+ })
++
++describe('isTicketSearch', () => {
++  it.each(['1', '#12', ' 7 ', '9007199254740993'])('accepts ticket number %s', (query) => {
++    expect(isTicketSearch(query)).toBe(true)
++  })
++
++  it.each(['', '#', '0', '012', 'ab', '1a', '2b092357-96d9-4718-88d4-9ef61cc7e7a0'])('rejects %s', (query) => {
++    expect(isTicketSearch(query)).toBe(false)
++  })
++})
+diff --git a/frontend/apps/main/src/router/index.js b/frontend/apps/main/src/router/index.js
+index c44d871d..aedb56fd 100644
+--- a/frontend/apps/main/src/router/index.js
++++ b/frontend/apps/main/src/router/index.js
+@@ -71,7 +71,7 @@ const routes = [
+             meta: { titleKey: 'globals.terms.teamInbox' },
+             children: [
+               {
+-                path: 'conversation/:uuid',
++                path: 'conversation/:ticket',
+                 name: 'team-inbox-conversation',
+                 component: () => import('@main/views/conversation/ConversationDetailView.vue'),
+                 props: true,
+@@ -95,7 +95,7 @@ const routes = [
+             meta: { titleKey: 'globals.terms.view' },
+             children: [
+               {
+-                path: 'conversation/:uuid',
++                path: 'conversation/:ticket',
+                 name: 'view-inbox-conversation',
+                 component: () => import('@main/views/conversation/ConversationDetailView.vue'),
+                 props: true,
+@@ -135,7 +135,7 @@ const routes = [
+             },
+             children: [
+               {
+-                path: 'conversation/:uuid',
++                path: 'conversation/:ticket',
+                 name: 'inbox-conversation',
+                 component: () => import('@main/views/conversation/ConversationDetailView.vue'),
+                 props: true,
+diff --git a/frontend/apps/main/src/stores/conversation.js b/frontend/apps/main/src/stores/conversation.js
+index 7a2b0024..5ccc2224 100644
+--- a/frontend/apps/main/src/stores/conversation.js
++++ b/frontend/apps/main/src/stores/conversation.js
+@@ -40,7 +40,9 @@ export const useConversationStore = defineStore('conversation', () => {
+   const usersStore = useUsersStore()
+   const notificationStore = useNotificationStore()
+   const router = useRouter()
+-  const isViewingConversation = (uuid) => router.currentRoute.value.params.uuid === uuid
++  const isViewingConversation = (uuid) =>
++    conversation.data?.uuid === uuid &&
++    router.currentRoute.value.params.ticket === String(conversation.data.reference_number)
+ 
+   const selectedUUIDs = ref(new Set())
+   const readStates = new Map()
+@@ -562,24 +564,32 @@ export const useConversationStore = defineStore('conversation', () => {
+     if (conv.assignee?.id > 0) usersStore.upsertUsers([conv.assignee])
+   }
+ 
+-  async function fetchConversation (uuid) {
+-    const cached = conversationDataCache.get(uuid)
++  let conversationRequest = 0
++
++  async function fetchConversation (ticket) {
++    const request = ++conversationRequest
++    const cached = conversationDataCache.get(ticket) ||
++      [...conversationDataCache.values()].find((data) => String(data.reference_number) === ticket)
+     if (cached) {
+       conversation.data = cached
+       resetTypingState()
+-      subscribeToConversation(uuid)
+-      silentRefetchConversation(uuid)
+-      return
++      subscribeToConversation(cached.uuid)
++      silentRefetchConversation(cached.uuid)
++      return cached
+     }
+     const guard = delayedLoading(conversation, 'loading')
+     try {
+-      const resp = await api.getConversation(uuid)
+-      rememberAssignee(resp.data.data)
+-      conversation.data = resp.data.data
++      const resp = await api.getConversation(ticket)
++      if (request !== conversationRequest || router.currentRoute.value.params.ticket !== ticket) return
++      const data = resp.data.data
++      rememberAssignee(data)
++      conversation.data = data
+       resetTypingState()
+-      subscribeToConversation(uuid)
+-      cacheConversationData(uuid, conversation.data)
++      subscribeToConversation(data.uuid)
++      cacheConversationData(data.uuid, data)
++      return data
+     } catch (error) {
++      if (request !== conversationRequest || router.currentRoute.value.params.ticket !== ticket) return
+       conversation.errorMessage = handleHTTPError(error).message
+       emitter.emit(EMITTER_EVENTS.SHOW_TOAST, {
+         variant: 'destructive',
+diff --git a/frontend/apps/main/src/stores/conversation.test.js b/frontend/apps/main/src/stores/conversation.test.js
+index a78fbe2a..689100ef 100644
+--- a/frontend/apps/main/src/stores/conversation.test.js
++++ b/frontend/apps/main/src/stores/conversation.test.js
+@@ -13,7 +13,8 @@ const { api } = vi.hoisted(() => ({ api: {
+   updateConversationStatus: vi.fn(), updateAssignee: vi.fn(), removeAssignee: vi.fn(), getSidebarCounts: vi.fn()
+ } }))
+ vi.mock('@main/api', () => ({ default: api }))
+-vi.mock('vue-router', () => ({ useRouter: () => ({ currentRoute: ref({ params: { uuid: 'conversation-a' } }) }) }))
++const currentRoute = ref({ params: { ticket: '12' } })
++vi.mock('vue-router', () => ({ useRouter: () => ({ currentRoute }) }))
+ vi.mock('@main/stores/user', () => ({ useUserStore: () => ({ userID: 7, user: {}, can: () => true }) }))
+ vi.mock('@main/composables/useEmitter', () => ({ useEmitter: () => ({ emit: vi.fn() }) }))
+ vi.mock('@main/websocket', async importOriginal => ({
+@@ -30,6 +31,7 @@ const reply = { id: 2, uuid: 'new-reply', created_at: '2026-01-01T00:00:01Z', ty
+ const activity = { id: 3, uuid: 'activity', created_at: '2026-01-01T00:00:02Z', type: 'activity', conversation_uuid: 'conversation-a' }
+ 
+ beforeEach(() => {
++  currentRoute.value.params.ticket = '12'
+   setActivePinia(createPinia())
+   vi.clearAllMocks()
+   api.getSidebarCounts.mockResolvedValue({ data: { data: {} } })
+@@ -37,7 +39,7 @@ beforeEach(() => {
+ 
+ const setup = () => {
+   const store = useConversationStore()
+-  store.conversation.data = { uuid: 'conversation-a' }
++  store.conversation.data = { uuid: 'conversation-a', reference_number: '12' }
+   store.messages.data.addMessages('conversation-a', [oldMessage], 1, 1)
+   store.conversations.data = [{ uuid: 'conversation-a', unread_message_count: 2, last_message_at: reply.created_at }]
+   return store
+@@ -65,9 +67,10 @@ describe('conversation assignees', () => {
+   it('loads the assignee when opening a conversation directly', async () => {
+     const store = useConversationStore()
+     const users = useUsersStore()
+-    api.getConversation.mockResolvedValueOnce({ data: { data: { uuid: 'conversation-a', assigned_user_id: agent.id, assignee: agent } } })
++    api.getConversation.mockResolvedValueOnce({ data: { data: { uuid: 'conversation-a', reference_number: '12', assigned_user_id: agent.id, assignee: agent } } })
+ 
+-    await store.fetchConversation('conversation-a')
++    await expect(store.fetchConversation('12')).resolves.toMatchObject({ uuid: 'conversation-a' })
++    expect(api.getConversation).toHaveBeenCalledWith('12')
+     await users.ensureUserIDs([agent.id])
+ 
+     expect(users.users).toEqual([agent])
+diff --git a/frontend/apps/main/src/views/admin/ai/AISuggestions.vue b/frontend/apps/main/src/views/admin/ai/AISuggestions.vue
+index eb00e4a9..404b002c 100644
+--- a/frontend/apps/main/src/views/admin/ai/AISuggestions.vue
++++ b/frontend/apps/main/src/views/admin/ai/AISuggestions.vue
+@@ -27,9 +27,9 @@
+                 <Label>{{ t('globals.terms.answer') }}</Label>
+                 <Textarea v-model="reviewAnswer" :rows="6" />
+               </div>
+-              <p v-if="reviewUUID" class="text-sm">
++              <p v-if="reviewTicket" class="text-sm">
+                 <a
+-                  :href="`/inboxes/all/conversation/${reviewUUID}`"
++                  :href="`/inboxes/all/conversation/${reviewTicket}`"
+                   target="_blank"
+                   class="text-foreground font-medium hover:underline"
+                 >
+@@ -113,7 +113,7 @@ const reviewOpen = ref(false)
+ const reviewId = ref(null)
+ const reviewQuestion = ref('')
+ const reviewAnswer = ref('')
+-const reviewUUID = ref('')
++const reviewTicket = ref('')
+ const isLoadingLearning = ref(false)
+ 
+ onMounted(() => {
+@@ -170,7 +170,7 @@ const openReview = (item) => {
+   reviewId.value = item.id
+   reviewQuestion.value = item.question
+   reviewAnswer.value = item.answer
+-  reviewUUID.value = item.conversation_uuid || ''
++  reviewTicket.value = item.conversation_reference_number || item.conversation_uuid || ''
+   reviewOpen.value = true
+ }
+ 
+diff --git a/frontend/apps/main/src/views/conversation/ConversationDetailView.test.js b/frontend/apps/main/src/views/conversation/ConversationDetailView.test.js
+index 3ae24d8a..379ad2fe 100644
+--- a/frontend/apps/main/src/views/conversation/ConversationDetailView.test.js
++++ b/frontend/apps/main/src/views/conversation/ConversationDetailView.test.js
+@@ -1,11 +1,14 @@
+ // @vitest-environment jsdom
+ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+ import { createApp, h, nextTick, ref } from 'vue'
++import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
+ import mitt from 'mitt'
+ import { EMITTER_EVENTS } from '@main/constants/emitterEvents.js'
+ 
+ const containerWidth = ref(0)
+ const compactViewport = ref(false)
++const fetchConversation = vi.fn()
++const fetchMessages = vi.fn()
+ 
+ vi.mock('@vueuse/core', async (importOriginal) => ({
+   ...await importOriginal(),
+@@ -16,7 +19,9 @@ vi.mock('@main/stores/conversation', () => ({
+   useConversationStore: () => ({
+     current: {},
+     conversation: { loading: false },
+-    messages: { loading: false }
++    messages: { loading: false },
++    fetchConversation,
++    fetchMessages
+   })
+ }))
+ vi.mock('@main/features/conversation/Conversation.vue', () => ({
+@@ -37,15 +42,29 @@ const settle = async () => {
+   for (let i = 0; i < 10; i++) await nextTick()
+ }
+ 
+-const mount = async () => {
++const mount = async (path = '/') => {
+   host = document.createElement('div')
+   document.body.append(host)
+   emitter = mitt()
+-  app = createApp(ConversationDetailView)
++  const router = createRouter({
++    history: createMemoryHistory(),
++    routes: [
++      { path: '/', component: ConversationDetailView },
++      ...[
++        '/inboxes/:type/conversation/:ticket',
++        '/inboxes/teams/:teamID/conversation/:ticket',
++        '/inboxes/views/:viewID/conversation/:ticket'
++      ].map((path, index) => ({ path, name: `conversation-${index}`, component: ConversationDetailView, props: true }))
++    ]
++  })
++  app = createApp(RouterView)
+   app.config.globalProperties.$t = (key) => key
+   app.config.globalProperties.emitter = emitter
++  app.use(router)
++  await router.push(path)
+   app.mount(host)
+   await settle()
++  return router
+ }
+ 
+ const unmount = () => {
+@@ -69,6 +88,8 @@ const resizeContainer = async (width) => {
+ }
+ 
+ beforeEach(() => {
++  fetchConversation.mockReset()
++  fetchMessages.mockReset()
+   localStorage.clear()
+   containerWidth.value = 0
+   compactViewport.value = false
+@@ -99,6 +120,27 @@ afterEach(() => {
+   vi.unstubAllGlobals()
+ })
+ 
++describe('conversation ticket URLs', () => {
++  const uuid = '2b092357-96d9-4718-88d4-9ef61cc7e7a0'
++
++  it.each(['assigned', 'teams/3', 'views/5'])('redirects old links in %s and preserves their message target', async (list) => {
++    fetchConversation.mockResolvedValue({ uuid, reference_number: '12' })
++    const router = await mount(`/inboxes/${list}/conversation/${uuid}?scrollTo=message#details`)
++    await vi.waitFor(() => expect(fetchMessages).toHaveBeenCalledWith(uuid))
++    expect(router.currentRoute.value.fullPath).toBe(`/inboxes/${list}/conversation/12?scrollTo=message#details`)
++    expect(fetchConversation.mock.calls).toEqual([[uuid], ['12']])
++    expect(fetchMessages).toHaveBeenCalledTimes(1)
++  })
++
++  it('keeps the legacy URL when access fails', async () => {
++    const path = `/inboxes/assigned/conversation/${uuid}`
++    const router = await mount(path)
++    expect(fetchConversation).toHaveBeenCalledWith(uuid)
++    expect(router.currentRoute.value.fullPath).toBe(path)
++    expect(fetchMessages).not.toHaveBeenCalled()
++  })
++})
++
+ describe('conversation sidebar preferences', () => {
+   it('remembers keyboard resizing through a constrained container and collapse', async () => {
+     localStorage.setItem('conversationSidebarOpen', 'true')
+diff --git a/frontend/apps/main/src/views/conversation/ConversationDetailView.vue b/frontend/apps/main/src/views/conversation/ConversationDetailView.vue
+index 78cd9106..8cd7cc63 100644
+--- a/frontend/apps/main/src/views/conversation/ConversationDetailView.vue
++++ b/frontend/apps/main/src/views/conversation/ConversationDetailView.vue
+@@ -71,6 +71,7 @@
+ <script setup>
+ import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+ import { useElementSize, useMediaQuery, useStorage } from '@vueuse/core'
++import { useRoute, useRouter } from 'vue-router'
+ import { useConversationStore } from '@main/stores/conversation'
+ import { useEmitter } from '@main/composables/useEmitter'
+ import { EMITTER_EVENTS } from '@main/constants/emitterEvents.js'
+@@ -80,9 +81,11 @@ import { Sheet, SheetContent, SheetTitle } from '@shared-ui/components/ui/sheet'
+ import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from '@shared-ui/components/ui/resizable'
+ 
+ const props = defineProps({
+-  uuid: String
++  ticket: String
+ })
+ 
++const route = useRoute()
++const router = useRouter()
+ const conversationStore = useConversationStore()
+ const emitter = useEmitter()
+ const compactViewport = useMediaQuery('(max-width: 1279px)')
+@@ -162,25 +165,28 @@ onUnmounted(() => {
+   emitter.off(EMITTER_EVENTS.CONVERSATION_SIDEBAR_TOGGLE, toggleSidebar)
+ })
+ 
+-const fetchConversation = async (uuid) => {
+-  await Promise.all([
+-    conversationStore.fetchConversation(uuid),
+-    conversationStore.fetchMessages(uuid)
+-  ])
+-}
+-
+-// Initial fetch
+-onMounted(() => {
+-  if (props.uuid) fetchConversation(props.uuid)
+-})
+-
+ watch(
+-  () => props.uuid,
+-  (newUUID, oldUUID) => {
++  () => props.ticket,
++  async (ticket, previousTicket, onCleanup) => {
+     sheetSidebarOpen.value = false
+-    if (!newUUID || newUUID === oldUUID) return
+-    fetchConversation(newUUID)
+-  }
++    if (!ticket) return
++    let active = true
++    onCleanup(() => { active = false })
++    const conversation = await conversationStore.fetchConversation(ticket)
++    if (!active || !conversation || route.params.ticket !== ticket) return
++    // Kuraka: Resolve legacy UUID links through the authenticated endpoint before redirecting.
++    if (conversation.reference_number && ticket !== String(conversation.reference_number)) {
++      await router.replace({
++        name: route.name,
++        params: { ...route.params, ticket: conversation.reference_number },
++        query: route.query,
++        hash: route.hash
++      })
++      return
++    }
++    await conversationStore.fetchMessages(conversation.uuid)
++  },
++  { immediate: true }
+ )
+ </script>
+ 
+diff --git a/frontend/apps/main/src/views/search/SearchView.vue b/frontend/apps/main/src/views/search/SearchView.vue
+index a4e4bded..f4773d45 100644
+--- a/frontend/apps/main/src/views/search/SearchView.vue
++++ b/frontend/apps/main/src/views/search/SearchView.vue
+@@ -38,7 +38,7 @@
+             @clear-filters="filters = emptyFilters()"
+           />
+           <p
+-            v-else-if="term.length < MIN_SEARCH_LENGTH"
++            v-else-if="!canSearch(term)"
+             class="py-16 text-center text-sm text-muted-foreground"
+           >
+             {{ $t('search.minQueryLength', { length: MIN_SEARCH_LENGTH }) }}
+@@ -62,12 +62,14 @@ import {
+   emptyFilters,
+   filtersFromQuery,
+   hasActiveFilters,
++  isTicketSearch,
+   queryFromFilters,
+   toFiltersJSON
+ } from '@main/features/search/searchFilters'
+ import api from '@main/api'
+ 
+ const MIN_SEARCH_LENGTH = 3
++const canSearch = (query) => query.length >= MIN_SEARCH_LENGTH || isTicketSearch(query)
+ const DEBOUNCE_DELAY = 300
+ const DEFAULT_PER_PAGE = 30
+ const DEFAULT_SORT = 'newest'
+@@ -136,7 +138,7 @@ const reset = () => {
+ }
+ 
+ const search = async () => {
+-  if (term.value.length < MIN_SEARCH_LENGTH) {
++  if (!canSearch(term.value)) {
+     reset()
+     return
+   }
+@@ -147,13 +149,17 @@ const search = async () => {
+   const requestId = ++searchRequestId
+   try {
+     const perPage = Object.fromEntries(TABS.map((type) => [type, results.value[type].per_page]))
+-    const responses = await Promise.all(
+-      TABS.map((type) => fetchers[type](searchParams(type, perPage[type])))
++    const pages = await Promise.all(
++      TABS.map(async (type) => {
++        if (type === 'messages' && term.value.length < MIN_SEARCH_LENGTH) return emptyPage()
++        const response = await fetchers[type](searchParams(type, perPage[type]))
++        return { ...response.data.data, page: 1 }
++      })
+     )
+     if (requestId !== searchRequestId) return
+     cursorsByPage = emptyCursorHistory()
+     results.value = Object.fromEntries(
+-      TABS.map((type, i) => [type, { ...responses[i].data.data, page: 1 }])
++      TABS.map((type, i) => [type, pages[i]])
+     )
+     for (const type of TABS) {
+       if (results.value[type].has_more) {
+@@ -175,6 +181,7 @@ const search = async () => {
+ const scrollRef = ref(null)
+ 
+ const fetchPage = async (type, page, perPage) => {
++  if (type === 'messages' && term.value.length < MIN_SEARCH_LENGTH) return
+   if (perPage !== results.value[type].per_page) {
+     cursorsByPage[type] = new Map([[1, '']])
+   }
+@@ -239,7 +246,7 @@ const debouncedSearch = () => {
+ 
+ watch(term, (value) => {
+   syncRoute()
+-  if (value.length >= MIN_SEARCH_LENGTH) {
++  if (canSearch(value)) {
+     debouncedSearch()
+   } else {
+     clearTimeout(debounceTimer)
+@@ -249,12 +256,12 @@ watch(term, (value) => {
+ 
+ watch(filters, () => {
+   syncRoute()
+-  if (term.value.length >= MIN_SEARCH_LENGTH) debouncedSearch()
++  if (canSearch(term.value)) debouncedSearch()
+ })
+ 
+ watch(activeTab, syncRoute)
+ 
+-if (term.value.length >= MIN_SEARCH_LENGTH) search()
++if (canSearch(term.value)) search()
+ 
+ onMounted(() => inputRef.value?.input?.$el?.focus?.())
+ 
+diff --git a/i18n/en-US.json b/i18n/en-US.json
+index 0e5b2ec7..d2e65aa3 100644
+--- a/i18n/en-US.json
++++ b/i18n/en-US.json
+@@ -1756,6 +1756,7 @@
+   "role.select": "Select roles",
+   "search.adjustSearchTerms": "Try adjusting your search terms or filters.",
+   "search.minQueryLength": "Please enter at least {length} characters to search.",
++  "search.enterReferenceNumber": "Enter a reference number.",
+   "search.searchBy": "Search by reference number, contact email address or messages in conversations.",
+   "setup.completeYourSetup": "Complete your setup",
+   "setup.createFirstInbox": "Create your first inbox",
+diff --git a/i18n/es-ES.json b/i18n/es-ES.json
+index ebb3af3f..f9857004 100644
+--- a/i18n/es-ES.json
++++ b/i18n/es-ES.json
+@@ -1885,6 +1885,7 @@
+   "report.sla.cardTitle": "Cumplimiento de SLA",
+   "report.tags.cardTitle": "Distribución de etiquetas",
+   "search.minQueryLength": "Ingresa al menos {length} caracteres para buscar.",
++  "search.enterReferenceNumber": "Ingresa un número de referencia.",
+   "shortcuts.minimizeReplyBox": "Minimizar cuadro de respuesta",
+   "shortcuts.nextConversation": "Conversación siguiente",
+   "shortcuts.openCommandBar": "Abrir barra de comandos",
+diff --git a/internal/conversation/conversation.go b/internal/conversation/conversation.go
+index ecafb3a6..50ed6442 100644
+--- a/internal/conversation/conversation.go
++++ b/internal/conversation/conversation.go
+@@ -71,7 +71,7 @@ const (
+ 	automationNotifyEmailContent = `<p style="white-space: pre-line;">{{ .Message.Content }}</p>
+ 
+ <p>
+-<a href="{{ RootURL }}/inboxes/all/conversation/{{ .Conversation.UUID }}">#{{ .Conversation.ReferenceNumber }}</a>
++<a href="{{ RootURL }}/inboxes/all/conversation/{{ .Conversation.ReferenceNumber }}">#{{ .Conversation.ReferenceNumber }}</a>
+ </p>`
+ 	newReplyEmailDelay = 5 * time.Minute
+ )
+@@ -99,16 +99,16 @@ type articleReferenceStore interface {
+ 
+ // Manager handles the operations related to conversations
+ type Manager struct {
+-	q                          queries
+-	inboxStore                 inboxStore
+-	userStore                  userStore
+-	teamStore                  teamStore
+-	mediaStore                 mediaStore
+-	statusStore                statusStore
+-	priorityStore              priorityStore
+-	slaStore                   slaStore
+-	articleReferenceStore      articleReferenceStore
+-	settingsStore              settingsStore
++	q                     queries
++	inboxStore            inboxStore
++	userStore             userStore
++	teamStore             teamStore
++	mediaStore            mediaStore
++	statusStore           statusStore
++	priorityStore         priorityStore
++	slaStore              slaStore
++	articleReferenceStore articleReferenceStore
++	settingsStore         settingsStore
+ 	// onTeamAssigned is called after a conversation is assigned to a team, for instant auto assignment.
+ 	onTeamAssigned             func(teamID int)
+ 	csatStore                  csatStore
+@@ -490,7 +490,7 @@ func (c *Manager) CreateConversation(contactID, inboxID int, lastMessage string,
+ 	return id, uuid, nil
+ }
+ 
+-// GetConversation retrieves a conversation by its ID or UUID.
++// GetConversation retrieves a conversation by ID, UUID, or reference number.
+ func (c *Manager) GetConversation(id int, uuid, refNum string) (models.Conversation, error) {
+ 	var conversation models.Conversation
+ 	var uuidParam any
+@@ -1410,12 +1410,13 @@ func (m *Manager) NotifyAssignment(userIDs []int, conversation models.Conversati
+ 	})
+ 
+ 	if _, err := m.dispatcher.Send(nmodels.Notification{
+-		Type:             nmodels.NotificationTypeAssignment,
+-		Recipients:       recipients,
+-		Title:            m.i18n.Ts("notification.conversationAssigned", "referenceNumber", conversation.ReferenceNumber),
+-		Body:             null.StringFrom(cmp.Or(conversation.Subject.String, conversation.LastMessage.String)),
+-		ConversationID:   null.IntFrom(conversation.ID),
+-		ConversationUUID: conversation.UUID,
++		Type:                        nmodels.NotificationTypeAssignment,
++		Recipients:                  recipients,
++		Title:                       m.i18n.Ts("notification.conversationAssigned", "referenceNumber", conversation.ReferenceNumber),
++		Body:                        null.StringFrom(cmp.Or(conversation.Subject.String, conversation.LastMessage.String)),
++		ConversationID:              null.IntFrom(conversation.ID),
++		ConversationUUID:            conversation.UUID,
++		ConversationReferenceNumber: conversation.ReferenceNumber,
+ 	}); err != nil {
+ 		return fmt.Errorf("sending assignment notification: %w", err)
+ 	}
+@@ -1529,14 +1530,15 @@ func (m *Manager) sendReplyNotification(conversation models.Conversation, messag
+ 	}
+ 
+ 	if _, err := m.dispatcher.Send(nmodels.Notification{
+-		Type:             group.nType,
+-		Recipients:       recipients,
+-		Title:            group.title,
+-		Body:             null.StringFrom(cmp.Or(messageText, conversation.Subject.String)),
+-		ConversationID:   null.IntFrom(conversation.ID),
+-		MessageID:        null.IntFrom(message.ID),
+-		ConversationUUID: conversation.UUID,
+-		MessageUUID:      message.UUID,
++		Type:                        group.nType,
++		Recipients:                  recipients,
++		Title:                       group.title,
++		Body:                        null.StringFrom(cmp.Or(messageText, conversation.Subject.String)),
++		ConversationID:              null.IntFrom(conversation.ID),
++		MessageID:                   null.IntFrom(message.ID),
++		ConversationUUID:            conversation.UUID,
++		ConversationReferenceNumber: conversation.ReferenceNumber,
++		MessageUUID:                 message.UUID,
+ 	}); err != nil {
+ 		m.lo.Error("error sending reply notification", "type", group.nType, "error", err)
+ 	}
+@@ -1608,17 +1610,18 @@ func (m *Manager) NotifyMention(conversationUUID string, message models.Message,
+ 	}
+ 
+ 	if _, err := m.dispatcher.Send(nmodels.Notification{
+-		Type:             nmodels.NotificationTypeMention,
+-		Recipients:       recipients,
+-		Title:            m.i18n.Ts("notification.mentionedInConversation", "author", author.FullName(), "referenceNumber", conversation.ReferenceNumber),
+-		Body:             null.StringFrom(message.TextContent),
+-		ConversationID:   null.IntFrom(conversation.ID),
+-		MessageID:        null.IntFrom(message.ID),
+-		ActorID:          null.IntFrom(mentionedByUserID),
+-		ConversationUUID: conversation.UUID,
+-		MessageUUID:      message.UUID,
+-		ActorFirstName:   author.FirstName,
+-		ActorLastName:    author.LastName,
++		Type:                        nmodels.NotificationTypeMention,
++		Recipients:                  recipients,
++		Title:                       m.i18n.Ts("notification.mentionedInConversation", "author", author.FullName(), "referenceNumber", conversation.ReferenceNumber),
++		Body:                        null.StringFrom(message.TextContent),
++		ConversationID:              null.IntFrom(conversation.ID),
++		MessageID:                   null.IntFrom(message.ID),
++		ActorID:                     null.IntFrom(mentionedByUserID),
++		ConversationUUID:            conversation.UUID,
++		ConversationReferenceNumber: conversation.ReferenceNumber,
++		MessageUUID:                 message.UUID,
++		ActorFirstName:              author.FirstName,
++		ActorLastName:               author.LastName,
+ 	}); err != nil {
+ 		m.lo.Error("error sending mention notification", "error", err)
+ 	}
+@@ -1807,12 +1810,13 @@ func (m *Manager) notifyAutomation(subject, message string, entries []string, co
+ 	})
+ 
+ 	if _, err := m.dispatcher.Send(nmodels.Notification{
+-		Type:             nmodels.NotificationTypeAutomation,
+-		Recipients:       recipients,
+-		Title:            subject,
+-		Body:             null.StringFrom(message),
+-		ConversationID:   null.IntFrom(conv.ID),
+-		ConversationUUID: conv.UUID,
++		Type:                        nmodels.NotificationTypeAutomation,
++		Recipients:                  recipients,
++		Title:                       subject,
++		Body:                        null.StringFrom(message),
++		ConversationID:              null.IntFrom(conv.ID),
++		ConversationUUID:            conv.UUID,
++		ConversationReferenceNumber: conv.ReferenceNumber,
+ 	}); err != nil {
+ 		return fmt.Errorf("sending automation notification: %w", err)
+ 	}
+diff --git a/internal/conversation/models/models.go b/internal/conversation/models/models.go
+index 34b0d177..62c1c497 100644
+--- a/internal/conversation/models/models.go
++++ b/internal/conversation/models/models.go
+@@ -269,14 +269,15 @@ func (c *ConversationContact) FullName() string {
+ }
+ 
+ type PreviousConversation struct {
+-	ID            int                         `db:"id" json:"id"`
+-	CreatedAt     time.Time                   `db:"created_at" json:"created_at"`
+-	UpdatedAt     time.Time                   `db:"updated_at" json:"updated_at"`
+-	UUID          string                      `db:"uuid" json:"uuid"`
+-	Subject       string                      `db:"subject" json:"subject"`
+-	Contact       PreviousConversationContact `db:"contact" json:"contact"`
+-	LastMessage   null.String                 `db:"last_message" json:"last_message"`
+-	LastMessageAt null.Time                   `db:"last_message_at" json:"last_message_at"`
++	ID              int                         `db:"id" json:"id"`
++	CreatedAt       time.Time                   `db:"created_at" json:"created_at"`
++	UpdatedAt       time.Time                   `db:"updated_at" json:"updated_at"`
++	UUID            string                      `db:"uuid" json:"uuid"`
++	ReferenceNumber string                      `db:"reference_number" json:"reference_number"`
++	Subject         string                      `db:"subject" json:"subject"`
++	Contact         PreviousConversationContact `db:"contact" json:"contact"`
++	LastMessage     null.String                 `db:"last_message" json:"last_message"`
++	LastMessageAt   null.Time                   `db:"last_message_at" json:"last_message_at"`
+ }
+ 
+ type PreviousConversationContact struct {
+diff --git a/internal/conversation/notification_test.go b/internal/conversation/notification_test.go
+index b9f20ced..e85c6349 100644
+--- a/internal/conversation/notification_test.go
++++ b/internal/conversation/notification_test.go
+@@ -132,7 +132,7 @@ func TestAutomationNotifyUsesSystemLayout(t *testing.T) {
+ 				"</html>",
+ 				"support.example.com/images/logo.png",
+ 				"Powered by",
+-				"support.example.com/inboxes/all/conversation/conversation-a",
++				"support.example.com/inboxes/all/conversation/C-7",
+ 			} {
+ 				if !strings.Contains(email.Content, want) {
+ 					t.Errorf("automation email missing %q", want)
+diff --git a/internal/conversation/queries.sql b/internal/conversation/queries.sql
+index a73c649d..2269f5a7 100644
+--- a/internal/conversation/queries.sql
++++ b/internal/conversation/queries.sql
+@@ -364,6 +364,7 @@ SELECT
+     c.created_at,
+     c.updated_at,
+     c.uuid,
++    c.reference_number,
+     c.subject,
+     u.first_name AS "contact.first_name",
+     u.last_name AS "contact.last_name",
+diff --git a/internal/kuraka/migrate.go b/internal/kuraka/migrate.go
+index 81db219c..cd94a197 100644
+--- a/internal/kuraka/migrate.go
++++ b/internal/kuraka/migrate.go
+@@ -1,7 +1,10 @@
+ // Package kuraka holds Kuraka's additions to Libredesk.
+ package kuraka
+ 
+-import "github.com/jmoiron/sqlx"
++import (
++	"github.com/abhinavxd/libredesk/internal/migrations"
++	"github.com/jmoiron/sqlx"
++)
+ 
+ // Migrate applies Kuraka's schema changes outside upstream's versioned migrations.
+ func Migrate(db *sqlx.DB) error {
+@@ -95,5 +98,9 @@ func Migrate(db *sqlx.DB) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	return tx.Commit()
++	if err := tx.Commit(); err != nil {
++		return err
++	}
++	// Tickets are numbered from 1; helpdesks started at 100 are renumbered once.
++	return migrations.KurakaRenumberTickets(db, nil, nil)
+ }
+diff --git a/internal/migrations/kuraka_tickets.go b/internal/migrations/kuraka_tickets.go
+new file mode 100644
+index 00000000..689b7faa
+--- /dev/null
++++ b/internal/migrations/kuraka_tickets.go
+@@ -0,0 +1,52 @@
++package migrations
++
++import (
++	"github.com/jmoiron/sqlx"
++	"github.com/knadh/koanf/v2"
++	"github.com/knadh/stuffbin"
++)
++
++// KurakaRenumberTickets renumbers tickets from 1 in creation order and updates agent email links.
++// Kuraka: kuraka.Migrate runs it on every start; a sequence that starts at 1 means it already ran.
++func KurakaRenumberTickets(db *sqlx.DB, _ stuffbin.FileSystem, _ *koanf.Koanf) error {
++	_, err := db.Exec(`
++		DO $$
++		DECLARE
++			staging_prefix text := '~';
++			ticket_count bigint;
++		BEGIN
++			LOCK TABLE conversations IN ACCESS EXCLUSIVE MODE;
++
++			-- START WITH marks the renumbering complete, even if recording the version is retried.
++			IF (SELECT seqstart FROM pg_sequence
++			    WHERE seqrelid = 'conversation_reference_number_sequence'::regclass) = 1 THEN
++				RETURN;
++			END IF;
++
++			-- Stage outside the existing reference range to satisfy the immediate UNIQUE constraint.
++			WHILE EXISTS (SELECT FROM conversations WHERE starts_with(reference_number, staging_prefix)) LOOP
++				staging_prefix := staging_prefix || '~';
++			END LOOP;
++			WITH numbered AS (
++				SELECT id, row_number() OVER (ORDER BY created_at, id) AS ticket
++				FROM conversations
++			)
++			UPDATE conversations c
++			SET reference_number = staging_prefix || numbered.ticket::text
++			FROM numbered WHERE c.id = numbered.id;
++			GET DIAGNOSTICS ticket_count = ROW_COUNT;
++
++			UPDATE conversations SET reference_number = substr(reference_number, length(staging_prefix) + 1);
++
++			UPDATE templates
++			SET body = regexp_replace(body,
++				'(/inboxes/[^"[:space:]]+/conversation/)(\{\{-?[[:space:]]*)\.Conversation\.UUID([[:space:]]*-?\}\})',
++				'\1\2.Conversation.ReferenceNumber\3', 'g')
++			WHERE body LIKE '%/conversation/{{%Conversation.UUID%';
++
++			-- RESTART is transactional, so a rollback also rolls back the sequence change.
++			EXECUTE format('ALTER SEQUENCE conversation_reference_number_sequence START WITH 1 RESTART WITH %s', ticket_count + 1);
++		END $$;
++	`)
++	return err
++}
+diff --git a/internal/migrations/kuraka_tickets_test.go b/internal/migrations/kuraka_tickets_test.go
+new file mode 100644
+index 00000000..3164911e
+--- /dev/null
++++ b/internal/migrations/kuraka_tickets_test.go
+@@ -0,0 +1,79 @@
++package migrations
++
++import (
++	"slices"
++	"testing"
++
++	"github.com/abhinavxd/libredesk/internal/testutil"
++)
++
++func TestKurakaRenumberTicketsRenumbersConversationTickets(t *testing.T) {
++	db := testutil.NewDB(t, "conversation_tickets")
++	seedResolvedConversations(t, db, 4)
++	db.MustExec(`
++		ALTER SEQUENCE conversation_reference_number_sequence START WITH 100 RESTART WITH 150;
++		UPDATE conversations SET
++			created_at = CASE WHEN id = 1 THEN '2025-02-01' ELSE '2025-01-01' END::timestamptz,
++			reference_number = CASE id WHEN 1 THEN '1' WHEN 2 THEN '100' WHEN 3 THEN '101' ELSE '~legacy' END;
++		UPDATE templates SET body = '<a href="{{ RootURL }}/inboxes/teams/7/conversation/{{ .Conversation.UUID }}?scrollTo={{ .Message.UUID }}">{{ .Conversation.UUID }}</a>'
++		WHERE id = (SELECT min(id) FROM templates);
++	`)
++	if err := KurakaRenumberTickets(db, nil, nil); err != nil {
++		t.Fatal(err)
++	}
++	var tickets []string
++	if err := db.Select(&tickets, `SELECT reference_number FROM conversations ORDER BY id`); err != nil {
++		t.Fatal(err)
++	}
++	if want := []string{"4", "1", "2", "3"}; !slices.Equal(tickets, want) {
++		t.Fatalf("tickets by id = %v, want %v", tickets, want)
++	}
++	var body string
++	if err := db.Get(&body, `SELECT body FROM templates ORDER BY id LIMIT 1`); err != nil {
++		t.Fatal(err)
++	}
++	if want := `<a href="{{ RootURL }}/inboxes/teams/7/conversation/{{ .Conversation.ReferenceNumber }}?scrollTo={{ .Message.UUID }}">{{ .Conversation.UUID }}</a>`; body != want {
++		t.Fatalf("template body = %q, want %q", body, want)
++	}
++
++	var next string
++	if err := db.Get(&next, `INSERT INTO conversations (contact_id, inbox_id, status_id)
++		SELECT contact_id, inbox_id, status_id FROM conversations LIMIT 1 RETURNING reference_number`); err != nil {
++		t.Fatal(err)
++	}
++	if next != "5" {
++		t.Fatalf("next inserted ticket = %q, want 5", next)
++	}
++	db.MustExec(`DELETE FROM conversations WHERE reference_number = '2'`)
++	if err := KurakaRenumberTickets(db, nil, nil); err != nil {
++		t.Fatal(err)
++	}
++	if err := db.Get(&next, `SELECT generate_reference_number('')`); err != nil {
++		t.Fatal(err)
++	}
++	if next != "6" {
++		t.Fatalf("next ticket after retry = %q, want 6", next)
++	}
++}
++
++func TestKurakaRenumberTicketsStartsEmptyHelpdeskAtOne(t *testing.T) {
++	db := testutil.NewDB(t, "empty_conversation_tickets")
++	var ticket string
++	if err := db.Get(&ticket, `SELECT generate_reference_number('')`); err != nil {
++		t.Fatal(err)
++	}
++	if ticket != "1" {
++		t.Fatalf("fresh schema first ticket = %q, want 1", ticket)
++	}
++
++	db.MustExec(`ALTER SEQUENCE conversation_reference_number_sequence START WITH 100 RESTART WITH 100`)
++	if err := KurakaRenumberTickets(db, nil, nil); err != nil {
++		t.Fatal(err)
++	}
++	if err := db.Get(&ticket, `SELECT generate_reference_number('')`); err != nil {
++		t.Fatal(err)
++	}
++	if ticket != "1" {
++		t.Fatalf("upgraded empty helpdesk first ticket = %q, want 1", ticket)
++	}
++}
+diff --git a/internal/notification/channels/in_app.go b/internal/notification/channels/in_app.go
+index ed130a3f..eebc3ec2 100644
+--- a/internal/notification/channels/in_app.go
++++ b/internal/notification/channels/in_app.go
+@@ -39,6 +39,7 @@ func (p *inApp) Send(delivery Delivery) Result {
+ 		return Result{}
+ 	}
+ 	notification.ConversationUUID = null.StringFrom(n.ConversationUUID)
++	notification.ConversationReferenceNumber = null.NewString(n.ConversationReferenceNumber, n.ConversationReferenceNumber != "")
+ 	notification.MessageUUID = null.StringFrom(n.MessageUUID)
+ 	notification.ActorFirstName = null.StringFrom(n.ActorFirstName)
+ 	notification.ActorLastName = null.StringFrom(n.ActorLastName)
+diff --git a/internal/notification/channels/push.go b/internal/notification/channels/push.go
+index f86a45d7..8bf37e57 100644
+--- a/internal/notification/channels/push.go
++++ b/internal/notification/channels/push.go
+@@ -1,6 +1,7 @@
+ package channels
+ 
+ import (
++	"cmp"
+ 	"fmt"
+ 
+ 	"github.com/abhinavxd/libredesk/internal/notification/models"
+@@ -28,17 +29,17 @@ func (p *push) Send(delivery Delivery) Result {
+ 		Title: n.Title,
+ 		Body:  n.Body.String,
+ 		Tag:   fmt.Sprintf("%s_%s", n.Type, n.ConversationUUID),
+-		URL:   pushRoute(n.Type, n.ConversationUUID, n.MessageUUID),
++		URL:   pushRoute(n.Type, cmp.Or(n.ConversationReferenceNumber, n.ConversationUUID), n.MessageUUID),
+ 	}, models.NotificationReference{Type: n.Type, ConversationID: n.ConversationID, MessageID: n.MessageID, NotificationID: delivery.NotificationID})
+ 	return Result{Sent: sent}
+ }
+ 
+-func pushRoute(notificationType models.NotificationType, conversationUUID, messageUUID string) string {
++func pushRoute(notificationType models.NotificationType, ticket, messageUUID string) string {
+ 	list := "assigned"
+ 	if notificationType == models.NotificationTypeMention {
+ 		list = "mentioned"
+ 	}
+-	route := fmt.Sprintf("/inboxes/%s/conversation/%s", list, conversationUUID)
++	route := fmt.Sprintf("/inboxes/%s/conversation/%s", list, ticket)
+ 	if messageUUID != "" {
+ 		route += "?scrollTo=" + messageUUID
+ 	}
+diff --git a/internal/notification/dispatcher_test.go b/internal/notification/dispatcher_test.go
+index e3d5c126..d33172d0 100644
+--- a/internal/notification/dispatcher_test.go
++++ b/internal/notification/dispatcher_test.go
+@@ -82,18 +82,19 @@ func TestDispatcherSendsPushUsingNotificationRoute(t *testing.T) {
+ 		Pipeline: channels.NewPipeline(channels.NewPush(push)),
+ 	})
+ 	d.Send(models.Notification{
+-		Type:             models.NotificationTypeMention,
+-		Recipients:       []models.Recipient{{UserID: 42}},
+-		Title:            "You were mentioned",
+-		Body:             null.StringFrom("A teammate mentioned you"),
+-		ConversationUUID: "conversation-uuid",
+-		MessageUUID:      "message-uuid",
++		Type:                        models.NotificationTypeMention,
++		Recipients:                  []models.Recipient{{UserID: 42}},
++		Title:                       "You were mentioned",
++		Body:                        null.StringFrom("A teammate mentioned you"),
++		ConversationUUID:            "conversation-uuid",
++		ConversationReferenceNumber: "12",
++		MessageUUID:                 "message-uuid",
+ 	})
+ 
+ 	if push.userID != 42 {
+ 		t.Fatalf("sent to user %d, want 42", push.userID)
+ 	}
+-	if push.payload.URL != "/inboxes/mentioned/conversation/conversation-uuid?scrollTo=message-uuid" {
++	if push.payload.URL != "/inboxes/mentioned/conversation/12?scrollTo=message-uuid" {
+ 		t.Fatalf("push URL = %q", push.payload.URL)
+ 	}
+ 	if push.payload.Title != "You were mentioned" || push.payload.Body != "A teammate mentioned you" {
+diff --git a/internal/notification/models/models.go b/internal/notification/models/models.go
+index 6d409f78..70b0d108 100644
+--- a/internal/notification/models/models.go
++++ b/internal/notification/models/models.go
+@@ -83,18 +83,19 @@ type Recipient struct {
+ }
+ 
+ type Notification struct {
+-	Type             NotificationType
+-	Recipients       []Recipient
+-	Title            string
+-	Body             null.String
+-	ConversationID   null.Int
+-	MessageID        null.Int
+-	ActorID          null.Int
+-	Meta             json.RawMessage
+-	ConversationUUID string
+-	MessageUUID      string
+-	ActorFirstName   string
+-	ActorLastName    string
++	Type                        NotificationType
++	Recipients                  []Recipient
++	Title                       string
++	Body                        null.String
++	ConversationID              null.Int
++	MessageID                   null.Int
++	ActorID                     null.Int
++	Meta                        json.RawMessage
++	ConversationUUID            string
++	ConversationReferenceNumber string
++	MessageUUID                 string
++	ActorFirstName              string
++	ActorLastName               string
+ }
+ 
+ type EmailNotification struct {
+@@ -155,11 +156,12 @@ type UserNotification struct {
+ 	Meta             json.RawMessage  `db:"meta" json:"meta"`
+ 
+ 	// Joined fields from related tables
+-	ActorFirstName   null.String `db:"actor_first_name" json:"actor_first_name"`
+-	ActorLastName    null.String `db:"actor_last_name" json:"actor_last_name"`
+-	ActorAvatarURL   null.String `db:"actor_avatar_url" json:"actor_avatar_url"`
+-	ConversationUUID null.String `db:"conversation_uuid" json:"conversation_uuid"`
+-	MessageUUID      null.String `db:"message_uuid" json:"message_uuid"`
++	ActorFirstName              null.String `db:"actor_first_name" json:"actor_first_name"`
++	ActorLastName               null.String `db:"actor_last_name" json:"actor_last_name"`
++	ActorAvatarURL              null.String `db:"actor_avatar_url" json:"actor_avatar_url"`
++	ConversationUUID            null.String `db:"conversation_uuid" json:"conversation_uuid"`
++	ConversationReferenceNumber null.String `db:"conversation_reference_number" json:"conversation_reference_number"`
++	MessageUUID                 null.String `db:"message_uuid" json:"message_uuid"`
+ }
+ 
+ // NotificationStats holds notification statistics for a user.
+diff --git a/internal/notification/queries.sql b/internal/notification/queries.sql
+index e942589c..ea79068c 100644
+--- a/internal/notification/queries.sql
++++ b/internal/notification/queries.sql
+@@ -7,7 +7,7 @@ SELECT
+         WHERE ls.user_id = n.user_id AND ls.conversation_id = n.conversation_id AND ls.last_seen_at >= m.created_at
+     )) AS is_read,
+     u.first_name as actor_first_name, u.last_name as actor_last_name, u.avatar_url as actor_avatar_url,
+-    c.uuid as conversation_uuid, m.uuid as message_uuid
++    c.uuid AS conversation_uuid, c.reference_number AS conversation_reference_number, m.uuid AS message_uuid
+ FROM user_notifications n
+ LEFT JOIN users u ON u.id = n.actor_id
+ LEFT JOIN conversations c ON c.id = n.conversation_id
+diff --git a/internal/search/queries.sql b/internal/search/queries.sql
+index 40a8dc08..2a0be870 100644
+--- a/internal/search/queries.sql
++++ b/internal/search/queries.sql
+@@ -9,7 +9,7 @@ WITH matched_conversations AS (
+     SELECT conversations.id
+     FROM users
+     JOIN conversations ON conversations.contact_id = users.id
+-    WHERE users.email ILIKE $10 ESCAPE '\'
++    WHERE length($1) >= 3 AND users.email ILIKE $10 ESCAPE '\'
+ )
+ SELECT
+     conversations.id,
+diff --git a/internal/sla/sla.go b/internal/sla/sla.go
+index 5b51fbab..f9c6b273 100644
+--- a/internal/sla/sla.go
++++ b/internal/sla/sla.go
+@@ -763,12 +763,13 @@ func (m *Manager) SendNotification(scheduledNotification models.ScheduledSLANoti
+ 		}
+ 
+ 		if _, err := m.dispatcher.Send(nmodels.Notification{
+-			Type:             notifType,
+-			Recipients:       []nmodels.Recipient{recipient},
+-			Title:            notificationTitle,
+-			Body:             null.StringFrom(notificationBody),
+-			ConversationID:   null.IntFrom(appliedSLA.ConversationID),
+-			ConversationUUID: appliedSLA.ConversationUUID,
++			Type:                        notifType,
++			Recipients:                  []nmodels.Recipient{recipient},
++			Title:                       notificationTitle,
++			Body:                        null.StringFrom(notificationBody),
++			ConversationID:              null.IntFrom(appliedSLA.ConversationID),
++			ConversationUUID:            appliedSLA.ConversationUUID,
++			ConversationReferenceNumber: appliedSLA.ConversationReferenceNumber,
+ 		}); err != nil {
+ 			// The retry must not re-notify recipients that already got this alert.
+ 			if _, uerr := m.q.UpdateSLANotificationRecipients.Exec(scheduledNotification.ID, scheduledNotification.Recipients[i:]); uerr != nil {
+diff --git a/internal/template/template_test.go b/internal/template/template_test.go
+index f020d9c2..9e2f60e2 100644
+--- a/internal/template/template_test.go
++++ b/internal/template/template_test.go
+@@ -402,7 +402,7 @@ func TestDefaultNotificationTemplatesRenderForRecipient(t *testing.T) {
+ 			if strings.Count(got, "Hi Agent,") != 1 || strings.Contains(got, "Hi Customer,") {
+ 				t.Fatalf("notification greeting used the wrong person: %s", got)
+ 			}
+-			if !strings.Contains(got, "C-42") || !strings.Contains(got, "/conversation/conversation-a") {
++			if !strings.Contains(got, "C-42") || !strings.Contains(got, "/conversation/C-42") {
+ 				t.Fatal("notification lost its conversation reference or link")
+ 			}
+ 			if strings.Contains(body, ".Message.Content") && !strings.Contains(got, "Latest &lt;reply&gt;") {
+diff --git a/schema.sql b/schema.sql
+index 771bdeb8..fd12b76f 100644
+--- a/schema.sql
++++ b/schema.sql
+@@ -37,7 +37,7 @@ DROP TYPE IF EXISTS "webhook_event" CASCADE; CREATE TYPE webhook_event AS ENUM (
+ );
+ 
+ -- Sequence to generate reference number for conversations.
+-DROP SEQUENCE IF EXISTS conversation_reference_number_sequence; CREATE SEQUENCE conversation_reference_number_sequence START 100;
++DROP SEQUENCE IF EXISTS conversation_reference_number_sequence; CREATE SEQUENCE conversation_reference_number_sequence START 1;
+ 
+ -- Function to generate reference number for conversations with optional prefix.
+ CREATE OR REPLACE FUNCTION generate_reference_number(prefix TEXT)
+@@ -1192,7 +1192,7 @@ VALUES('email_notification'::template_type, '
+ </div>
+ 
+ <p>
+-    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.UUID }}">View Conversation</a>
++    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.ReferenceNumber }}">View Conversation</a>
+ </p>
+ 
+ <div>
+@@ -1219,7 +1219,7 @@ VALUES('email_notification'::template_type, '
+ </blockquote>
+ 
+ <p>
+-    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.UUID }}">View Conversation</a>
++    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.ReferenceNumber }}">View Conversation</a>
+ </p>
+ 
+ <div>
+@@ -1246,7 +1246,7 @@ VALUES('email_notification'::template_type, '
+ </blockquote>
+ 
+ <p>
+-    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.UUID }}">View Conversation</a>
++    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.ReferenceNumber }}">View Conversation</a>
+ </p>
+ 
+ <div>
+@@ -1273,7 +1273,7 @@ VALUES('email_notification'::template_type, '
+ </blockquote>
+ 
+ <p>
+-    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.UUID }}">View Conversation</a>
++    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.ReferenceNumber }}">View Conversation</a>
+ </p>
+ 
+ <div>
+@@ -1300,7 +1300,7 @@ VALUES (
+ </p>
+ 
+ <p>
+-    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.UUID }}">View Conversation</a>
++    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.ReferenceNumber }}">View Conversation</a>
+ </p>
+ 
+ 
+@@ -1333,7 +1333,7 @@ VALUES (
+ </p>
+ 
+ <p>
+-    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.UUID }}">View Conversation</a>
++    <a href="{{ RootURL }}/inboxes/assigned/conversation/{{ .Conversation.ReferenceNumber }}">View Conversation</a>
+ </p>
+ 
+ 
+@@ -1363,7 +1363,7 @@ VALUES (
+ </blockquote>
+ 
+ <p>
+-<a href="{{ RootURL }}/inboxes/mentioned/conversation/{{ .Conversation.UUID }}?scrollTo={{ .Message.UUID }}">View Conversation</a>
++<a href="{{ RootURL }}/inboxes/mentioned/conversation/{{ .Conversation.ReferenceNumber }}?scrollTo={{ .Message.UUID }}">View Conversation</a>
+ </p>
+ 
+ <p>
