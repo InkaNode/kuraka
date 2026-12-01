@@ -110,6 +110,7 @@ func (s *Server) connectHelpdesk(_ http.ResponseWriter, r *http.Request) (any, e
 	if err != nil {
 		return nil, helpdeskFailure("Helpdesk inbox creation failed", err)
 	}
+	s.tagInbox(r.Context(), client, d.Name, inboxID)
 	link, err := s.st.CreateHelpdeskLink(r.Context(), store.HelpdeskLink{DomainID: d.ID, AccountID: a.ID, HelpdeskID: h.ID, InboxID: inboxID, AppPasswordID: id})
 	if err != nil {
 		ctx, cancel := cleanupContext(r.Context())

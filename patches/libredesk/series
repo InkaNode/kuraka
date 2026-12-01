@@ -33,3 +33,4 @@ feat-inboxes-Messenger-and-Instagram-channels.patch
 feat-automations-unassign-agent-action.patch
 feat-tags-colour-fills-the-whole-tag-chip-in-soft-shades.patch
 fix-conversation-drop-resolved-conversations-from-the-list-r.patch
+feat-inboxes-group-inboxes-by-client-domain-with-channel-ico.patch

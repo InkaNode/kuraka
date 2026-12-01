@@ -168,6 +168,7 @@ func (s *Server) addWhatsAppChannel(ctx context.Context, d store.Domain, helpdes
 	if err != nil {
 		return store.MetaChannel{}, whatsAppFailure("WhatsApp channel creation failed", err)
 	}
+	s.tagInbox(ctx, client, d.Name, inboxID)
 	mc, err := s.st.CreateMetaChannel(ctx, store.MetaChannel{DomainID: d.ID, HelpdeskID: helpdeskID, Channel: channelWhatsApp,
 		InboxID: inboxID, Name: w.Name, VerifyToken: token})
 	if err != nil {

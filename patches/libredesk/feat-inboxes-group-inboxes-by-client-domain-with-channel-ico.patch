@@ -1,0 +1,368 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kuraka <kuraka@localhost>
+Date: Tue, 1 Dec 2026 13:42:25 -0500
+Subject: [PATCH] feat(inboxes): group inboxes by client domain with channel
+ icons
+
+Kuraka-Severity: required
+Kuraka-Missing-En: Instagram, Messenger, WhatsApp and live chat inboxes are listed apart from the domain they belong to.
+Kuraka-Missing-Es: Las bandejas de Instagram, Messenger, WhatsApp y chat en vivo aparecen separadas del dominio al que pertenecen.
+Kuraka-Adds-En: The inbox switcher groups every inbox under its client domain, set by Kuraka, with an icon for its channel.
+Kuraka-Adds-Es: El selector de bandejas agrupa cada bandeja bajo el dominio de su cliente, que indica Kuraka, con el icono de su canal.
+---
+ cmd/handlers.go                               |  1 +
+ cmd/inboxes.go                                | 25 +++++++++++++
+ cmd/inboxes_test.go                           | 12 ++++++
+ .../sidebar/KurakaInboxSwitcher.vue           | 37 +++++++------------
+ .../main/src/utils/kuraka-inbox-groups.js     | 18 +++++++++
+ .../src/utils/kuraka-inbox-groups.test.js     | 26 +++++++++++++
+ i18n/en-US.json                               |  1 +
+ i18n/es-ES.json                               |  1 +
+ internal/inbox/inbox.go                       | 14 +++++++
+ internal/inbox/models/models.go               |  2 +
+ internal/inbox/queries.sql                    | 11 ++++--
+ internal/kuraka/migrate.go                    |  4 ++
+ schema.sql                                    |  2 +
+ 13 files changed, 127 insertions(+), 27 deletions(-)
+ create mode 100644 frontend/apps/main/src/utils/kuraka-inbox-groups.js
+ create mode 100644 frontend/apps/main/src/utils/kuraka-inbox-groups.test.js
+
+diff --git a/cmd/handlers.go b/cmd/handlers.go
+index 91df9f91..10d87d66 100644
+--- a/cmd/handlers.go
++++ b/cmd/handlers.go
+@@ -197,6 +197,7 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
+ 	g.PUT("/api/v1/inboxes/{id}/toggle", perm(handleToggleInbox, "inboxes:manage"))
+ 	g.PUT("/api/v1/inboxes/{id}", perm(handleUpdateInbox, "inboxes:manage"))
+ 	g.DELETE("/api/v1/inboxes/{id}", perm(handleDeleteInbox, "inboxes:manage"))
++	g.PUT("/api/v1/inboxes/{id}/client-domain", perm(handleSetInboxClientDomain, "inboxes:manage"))
+ 	g.POST("/api/v1/inboxes/{id}/aliases/verify", perm(handleVerifySendForInboxAlias, "inboxes:manage"))
+ 
+ 	// OAuth endpoints for email inboxes.
+diff --git a/cmd/inboxes.go b/cmd/inboxes.go
+index dfa96f29..157b133b 100644
+--- a/cmd/inboxes.go
++++ b/cmd/inboxes.go
+@@ -350,6 +350,31 @@ func handleDeleteInbox(r *fastglue.Request) error {
+ 	return r.SendEnvelope(true)
+ }
+ 
++// clientDomainRegex is a lowercase host name; the empty string clears the domain.
++var clientDomainRegex = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
++
++// handleSetInboxClientDomain sets the client domain the inbox switcher groups an inbox under. Kuraka calls it.
++func handleSetInboxClientDomain(r *fastglue.Request) error {
++	var (
++		app   = r.Context.(*App)
++		id, _ = strconv.Atoi(r.RequestCtx.UserValue("id").(string))
++		req   struct {
++			ClientDomain string `json:"client_domain"`
++		}
++	)
++	if err := r.Decode(&req, "json"); err != nil {
++		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("errors.parsingRequest"), err.Error(), envelope.InputError)
++	}
++	domain := strings.ToLower(strings.TrimSpace(req.ClientDomain))
++	if domain != "" && (len(domain) > 253 || !clientDomainRegex.MatchString(domain)) {
++		return sendErrorEnvelope(r, envelope.NewError(envelope.InputError, app.i18n.Ts("validation.invalidDomain", "domain", domain), nil))
++	}
++	if err := app.inbox.SetClientDomain(id, domain); err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++	return r.SendEnvelope(true)
++}
++
+ // handleVerifySendForInboxAlias starts send-as verification for an inbox alias.
+ func handleVerifySendForInboxAlias(r *fastglue.Request) error {
+ 	app := r.Context.(*App)
+diff --git a/cmd/inboxes_test.go b/cmd/inboxes_test.go
+index 3145ce3c..6a33823c 100644
+--- a/cmd/inboxes_test.go
++++ b/cmd/inboxes_test.go
+@@ -55,3 +55,15 @@ func TestValidateLiveChatSessionDuration(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// Kuraka: client domains are lowercase host names.
++func TestClientDomainRegex(t *testing.T) {
++	for domain, want := range map[string]bool{
++		"zentauro.pe": true, "mail.inkanode.com": true, "xn--bcher-kva.example": true,
++		"localhost": false, "a b.com": false, "-a.com": false, "a.com/x": false, "https://a.com": false, "A.com": false,
++	} {
++		if got := clientDomainRegex.MatchString(domain); got != want {
++			t.Errorf("%q: got %v, want %v", domain, got, want)
++		}
++	}
++}
+diff --git a/frontend/apps/main/src/components/sidebar/KurakaInboxSwitcher.vue b/frontend/apps/main/src/components/sidebar/KurakaInboxSwitcher.vue
+index 7056060f..1a062b07 100644
+--- a/frontend/apps/main/src/components/sidebar/KurakaInboxSwitcher.vue
++++ b/frontend/apps/main/src/components/sidebar/KurakaInboxSwitcher.vue
+@@ -39,10 +39,10 @@
+             {{ t('kuraka.allInboxes') }}
+             <span class="ml-auto pl-2 text-xs tabular-nums text-muted-foreground">{{ inboxes.length }}</span>
+           </DropdownMenuRadioItem>
+-          <template v-for="group in groups" :key="group.name">
++          <template v-for="group in groups" :key="group.domain">
+             <DropdownMenuSeparator />
+             <DropdownMenuLabel class="flex items-center text-xs font-medium text-muted-foreground">
+-              <span class="truncate">{{ group.name }}</span>
++              <span class="truncate">{{ group.domain || t('kuraka.otherInboxes') }}</span>
+               <span class="ml-auto pl-2 tabular-nums">{{ group.inboxes.length }}</span>
+             </DropdownMenuLabel>
+             <DropdownMenuRadioItem
+@@ -50,9 +50,12 @@
+               :key="inbox.id"
+               :value="String(inbox.id)"
+             >
+-              <span class="flex min-w-0 flex-col">
+-                <span class="truncate">{{ inbox.name }}</span>
+-                <span v-if="inbox.email" class="truncate text-xs text-muted-foreground">{{ inbox.email }}</span>
++              <span class="flex min-w-0 items-center gap-2">
++                <component :is="CHANNEL_ICONS[inbox.channel] || Mail" class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
++                <span class="flex min-w-0 flex-col">
++                  <span class="truncate">{{ inbox.name }}</span>
++                  <span v-if="inbox.email" class="truncate text-xs text-muted-foreground">{{ inbox.email }}</span>
++                </span>
+               </span>
+             </DropdownMenuRadioItem>
+           </template>
+@@ -63,8 +66,8 @@
+ </template>
+ 
+ <script setup>
+-// Kuraka: pick which inbox the conversation lists show, grouped by client (the
+-// address domain). Inboxes are added from Kuraka, so one inbox shows a hint instead.
++// Kuraka: pick which inbox the conversation lists show, grouped by client domain
++// (stored by Kuraka on each inbox, else the address domain). Inboxes are added from Kuraka, so one inbox shows a hint instead.
+ import { computed, watch } from 'vue'
+ import { useI18n } from 'vue-i18n'
+ import { Mail, ChevronsUpDown } from 'lucide-vue-next'
+@@ -80,27 +83,15 @@ import {
+ import { Tooltip, TooltipContent, TooltipTrigger } from '@shared-ui/components/ui/tooltip'
+ import { useInboxStore } from '@main/stores/inbox'
+ import { useConversationStore } from '@main/stores/conversation'
+-import { extractEmailAddress } from '@main/utils/email-sender'
++import { groupInboxesByClient } from '@main/utils/kuraka-inbox-groups'
++import { CHANNEL_ICONS } from '@main/constants/channelIcons.js'
+ 
+ const { t } = useI18n()
+ const inboxStore = useInboxStore()
+ const conversationStore = useConversationStore()
+ 
+-const inboxes = computed(() =>
+-  inboxStore.inboxes
+-    .filter((inbox) => inbox.enabled)
+-    .map((inbox) => ({ ...inbox, email: inbox.from ? extractEmailAddress(inbox.from) : '' }))
+-)
+-
+-const groups = computed(() => {
+-  const byName = new Map()
+-  for (const inbox of inboxes.value) {
+-    const name = inbox.email.split('@')[1] || inbox.channel
+-    if (!byName.has(name)) byName.set(name, [])
+-    byName.get(name).push(inbox)
+-  }
+-  return [...byName].map(([name, list]) => ({ name, inboxes: list }))
+-})
++const groups = computed(() => groupInboxesByClient(inboxStore.inboxes.filter((inbox) => inbox.enabled)))
++const inboxes = computed(() => groups.value.flatMap((group) => group.inboxes))
+ 
+ const active = computed(() =>
+   inboxes.value.find((inbox) => String(inbox.id) === conversationStore.activeInboxID)
+diff --git a/frontend/apps/main/src/utils/kuraka-inbox-groups.js b/frontend/apps/main/src/utils/kuraka-inbox-groups.js
+new file mode 100644
+index 00000000..4541d94d
+--- /dev/null
++++ b/frontend/apps/main/src/utils/kuraka-inbox-groups.js
+@@ -0,0 +1,18 @@
++import { extractEmailAddress } from '@main/utils/email-sender'
++
++// Kuraka: the inbox switcher sections. An inbox belongs to the client domain Kuraka
++// stored on it, else the domain of its address, else the "other" section (domain '').
++// Sections and the inboxes in them are sorted by name, "other" last.
++export function groupInboxesByClient (inboxes) {
++  const byDomain = new Map()
++  for (const inbox of inboxes) {
++    const email = inbox.from ? extractEmailAddress(inbox.from) : ''
++    const domain = (inbox.client_domain || email.split('@')[1] || '').toLowerCase()
++    if (!byDomain.has(domain)) byDomain.set(domain, [])
++    byDomain.get(domain).push({ ...inbox, email })
++  }
++  const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
++  return [...byDomain]
++    .map(([domain, list]) => ({ domain, inboxes: list.sort(byName) }))
++    .sort((a, b) => (!a.domain - !b.domain) || a.domain.localeCompare(b.domain))
++}
+diff --git a/frontend/apps/main/src/utils/kuraka-inbox-groups.test.js b/frontend/apps/main/src/utils/kuraka-inbox-groups.test.js
+new file mode 100644
+index 00000000..846072ba
+--- /dev/null
++++ b/frontend/apps/main/src/utils/kuraka-inbox-groups.test.js
+@@ -0,0 +1,26 @@
++import { describe, expect, it } from 'vitest'
++import { groupInboxesByClient } from './kuraka-inbox-groups'
++
++describe('groupInboxesByClient', () => {
++  it('groups by the stored client domain, then the address domain, then other', () => {
++    const groups = groupInboxesByClient([
++      { id: 1, name: 'Soporte', channel: 'email', from: 'Soporte <ventas@zentauro.pe>' },
++      { id: 2, name: 'Instagram', channel: 'instagram', client_domain: 'zentauro.pe' },
++      { id: 3, name: 'Chat', channel: 'livechat', client_domain: 'INKANODE.com' },
++      { id: 4, name: 'Antiguo', channel: 'whatsapp' },
++      { id: 5, name: 'Ayuda', channel: 'email', from: 'ayuda@inkanode.com' }
++    ])
++    expect(groups.map((g) => [g.domain, g.inboxes.map((i) => i.id)])).toEqual([
++      ['inkanode.com', [5, 3]],
++      ['zentauro.pe', [2, 1]],
++      ['', [4]]
++    ])
++  })
++
++  it('does not group by the inbox name', () => {
++    const groups = groupInboxesByClient([
++      { id: 1, name: 'zentauro.pe', channel: 'livechat', client_domain: 'inkanode.com' }
++    ])
++    expect(groups[0].domain).toBe('inkanode.com')
++  })
++})
+diff --git a/i18n/en-US.json b/i18n/en-US.json
+index ff981140..0e5b2ec7 100644
+--- a/i18n/en-US.json
++++ b/i18n/en-US.json
+@@ -1604,6 +1604,7 @@
+   "kuraka.metaWebhookHelp": "Paste this URL and the verify token into your Meta app under Webhooks, then subscribe to the messages field.",
+   "kuraka.minutes": "{n} minute | {n} minutes",
+   "kuraka.onlyInbox": "This is your only inbox. To add another one, connect it from Kuraka.",
++  "kuraka.otherInboxes": "Other",
+   "kuraka.seconds": "{n} seconds",
+   "kuraka.selectConditionTag": "Select the tag for the condition",
+   "kuraka.showAll": "Show all",
+diff --git a/i18n/es-ES.json b/i18n/es-ES.json
+index bc8dda7a..ebb3af3f 100644
+--- a/i18n/es-ES.json
++++ b/i18n/es-ES.json
+@@ -870,6 +870,7 @@
+   "kuraka.metaWebhookHelp": "Pega esta URL y el token de verificación en los Webhooks de tu app de Meta y suscríbete al campo messages.",
+   "kuraka.minutes": "{n} minuto | {n} minutos",
+   "kuraka.onlyInbox": "Este es tu único buzón. Para agregar otro, conéctalo desde Kuraka.",
++  "kuraka.otherInboxes": "Otros",
+   "kuraka.seconds": "{n} segundos",
+   "kuraka.selectConditionTag": "Elige la etiqueta de la condición",
+   "kuraka.showAll": "Mostrar todo",
+diff --git a/internal/inbox/inbox.go b/internal/inbox/inbox.go
+index 1e8b794e..9528d4a5 100644
+--- a/internal/inbox/inbox.go
++++ b/internal/inbox/inbox.go
+@@ -135,6 +135,7 @@ type queries struct {
+ 	GetAll                 *sqlx.Stmt `query:"get-all-inboxes"`
+ 	Update                 *sqlx.Stmt `query:"update"`
+ 	Toggle                 *sqlx.Stmt `query:"toggle"`
++	SetClientDomain        *sqlx.Stmt `query:"set-client-domain"`
+ 	SoftDelete             *sqlx.Stmt `query:"soft-delete"`
+ 	InsertInbox            *sqlx.Stmt `query:"insert-inbox"`
+ 	UpdateConfig           *sqlx.Stmt `query:"update-config"`
+@@ -619,6 +620,19 @@ func (m *Manager) Toggle(ctx context.Context, id int) (imodels.Inbox, error) {
+ 	return m.GetDBRecord(id)
+ }
+ 
++// SetClientDomain sets the client domain an inbox is grouped under. Kuraka: only Kuraka sets it.
++func (m *Manager) SetClientDomain(id int, domain string) error {
++	res, err := m.queries.SetClientDomain.Exec(id, domain)
++	if err != nil {
++		m.lo.Error("error setting inbox client domain", "error", err)
++		return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
++	}
++	if n, _ := res.RowsAffected(); n == 0 {
++		return envelope.NewError(envelope.NotFoundError, m.i18n.T("validation.notFoundInbox"), nil)
++	}
++	return nil
++}
++
+ // SoftDelete soft deletes an inbox in the DB.
+ func (m *Manager) SoftDelete(id int) error {
+ 	if _, err := m.queries.SoftDelete.Exec(id); err != nil {
+diff --git a/internal/inbox/models/models.go b/internal/inbox/models/models.go
+index 030f7ab9..cc266194 100644
+--- a/internal/inbox/models/models.go
++++ b/internal/inbox/models/models.go
+@@ -42,6 +42,8 @@ type Inbox struct {
+ 	From               string          `db:"from" json:"from"`
+ 	Aliases            EmailAliases    `db:"aliases" json:"aliases"`
+ 	FromNameTemplate   string          `db:"from_name_template" json:"from_name_template"`
++	// Kuraka: the client domain the inbox belongs to; the inbox switcher groups by it.
++	ClientDomain       string          `db:"client_domain" json:"client_domain"`
+ 	Config             json.RawMessage `db:"config" json:"config"`
+ 	Secret             null.String     `db:"secret" json:"secret"`
+ 	LinkedEmailInboxID null.Int        `db:"linked_email_inbox_id" json:"linked_email_inbox_id"`
+diff --git a/internal/inbox/queries.sql b/internal/inbox/queries.sql
+index 8838e09d..1b538527 100644
+--- a/internal/inbox/queries.sql
++++ b/internal/inbox/queries.sql
+@@ -1,10 +1,10 @@
+ -- name: get-active-inboxes
+-SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, linked_email_inbox_id,
++SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, client_domain, linked_email_inbox_id,
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('email', email, 'verification_status', verification_status, 'verified_at', verified_at) ORDER BY position, id) FROM inbox_email_addresses WHERE inbox_id = inboxes.id AND kind = 'alias'), '[]'::jsonb) AS aliases
+ FROM inboxes where enabled is TRUE and deleted_at is NULL;
+ 
+ -- name: get-all-inboxes
+-SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, linked_email_inbox_id,
++SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, client_domain, linked_email_inbox_id,
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('email', email, 'verification_status', verification_status, 'verified_at', verified_at) ORDER BY position, id) FROM inbox_email_addresses WHERE inbox_id = inboxes.id AND kind = 'alias'), '[]'::jsonb) AS aliases
+ FROM inboxes where deleted_at is NULL;
+ 
+@@ -15,12 +15,12 @@ VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+ RETURNING *, '[]'::jsonb AS aliases
+ 
+ -- name: get-inbox
+-SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, secret, linked_email_inbox_id,
++SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, client_domain, secret, linked_email_inbox_id,
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('email', email, 'verification_status', verification_status, 'verified_at', verified_at) ORDER BY position, id) FROM inbox_email_addresses WHERE inbox_id = inboxes.id AND kind = 'alias'), '[]'::jsonb) AS aliases
+ FROM inboxes where inboxes.id = $1 and deleted_at is NULL;
+ 
+ -- name: get-inbox-by-uuid
+-SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, secret, linked_email_inbox_id,
++SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, client_domain, secret, linked_email_inbox_id,
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('email', email, 'verification_status', verification_status, 'verified_at', verified_at) ORDER BY position, id) FROM inbox_email_addresses WHERE inbox_id = inboxes.id AND kind = 'alias'), '[]'::jsonb) AS aliases
+ FROM inboxes where uuid = $1 and deleted_at is NULL;
+ 
+@@ -30,6 +30,9 @@ set channel = $2, config = $3, "name" = $4, "from" = $5, csat_enabled = $6, prom
+ where id = $1 and deleted_at is NULL
+ RETURNING *, '[]'::jsonb AS aliases;
+ 
++-- name: set-client-domain
++UPDATE inboxes SET client_domain = $2 WHERE id = $1 AND deleted_at IS NULL;
++
+ -- name: soft-delete
+ UPDATE inboxes set deleted_at = now(), updated_at = now(), config = '{}', enabled = false where id = $1 and deleted_at is NULL;
+ 
+diff --git a/internal/kuraka/migrate.go b/internal/kuraka/migrate.go
+index c407cfdb..81db219c 100644
+--- a/internal/kuraka/migrate.go
++++ b/internal/kuraka/migrate.go
+@@ -43,6 +43,10 @@ func Migrate(db *sqlx.DB) error {
+    ALTER TABLE tags ADD COLUMN IF NOT EXISTS color TEXT NOT NULL DEFAULT '' CHECK (color = '' OR color ~ '^#[0-9a-f]{6}$');
+   END IF;
+  END $$`)
++	if err != nil {
++		return err
++	}
++	_, err = tx.Exec(`ALTER TABLE inboxes ADD COLUMN IF NOT EXISTS client_domain TEXT NOT NULL DEFAULT '' CHECK (length(client_domain) <= 253)`)
+ 	if err != nil {
+ 		return err
+ 	}
+diff --git a/schema.sql b/schema.sql
+index c2174dcb..771bdeb8 100644
+--- a/schema.sql
++++ b/schema.sql
+@@ -122,6 +122,8 @@ CREATE TABLE inboxes (
+ 	config jsonb DEFAULT '{}'::jsonb NOT NULL,
+ 	"from" TEXT NULL,
+ 	from_name_template TEXT NOT NULL DEFAULT '',
++	-- Kuraka: the client domain the inbox belongs to, for the inbox switcher.
++	client_domain TEXT NOT NULL DEFAULT '' CHECK (length(client_domain) <= 253),
+ 	secret TEXT NULL,
+ 	linked_email_inbox_id INT REFERENCES inboxes(id) ON DELETE SET NULL,
+ 	CONSTRAINT constraint_inboxes_on_name CHECK (length("name") <= 140)

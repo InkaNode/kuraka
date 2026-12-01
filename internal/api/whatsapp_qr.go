@@ -99,6 +99,7 @@ func (s *Server) createWhatsAppQR(_ http.ResponseWriter, r *http.Request) (any, 
 		s.dropQRChannel(r.Context(), c.ID, nil, 0)
 		return nil, whatsAppFailure("WhatsApp channel creation failed", err)
 	}
+	s.tagInbox(r.Context(), client, d.Name, inboxID)
 	mc, err := s.st.CreateMetaChannel(r.Context(), store.MetaChannel{DomainID: d.ID, HelpdeskID: in.HelpdeskID, Channel: channelWhatsApp,
 		InboxID: inboxID, Name: in.Name, VerifyToken: token})
 	if err != nil {

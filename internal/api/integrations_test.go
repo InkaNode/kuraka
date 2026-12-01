@@ -130,6 +130,9 @@ type fakeHelpdesk struct {
 	whatsApps                     map[int64]libredesk.WhatsApp
 	whatsAppTokens                map[int64]string
 	whatsAppErr                   error
+	inboxes                       []libredesk.Inbox
+	domains                       map[int64]string
+	domainCalls                   int
 }
 
 func (f *fakeHelpdesk) ApplyBranding(_ context.Context, name, logo, favicon, root string) error {
@@ -170,7 +173,19 @@ func (f *fakeHelpdesk) SystemAPIKey(_ context.Context, password string) (string,
 }
 func (f *fakeHelpdesk) Ping(context.Context) error { return f.pingErr }
 func (f *fakeHelpdesk) ListInboxes(context.Context) ([]libredesk.Inbox, error) {
-	return []libredesk.Inbox{}, nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]libredesk.Inbox{}, f.inboxes...), nil
+}
+func (f *fakeHelpdesk) SetInboxDomain(_ context.Context, id int64, domain string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.domainCalls++
+	if f.domains == nil {
+		f.domains = map[int64]string{}
+	}
+	f.domains[id] = domain
+	return nil
 }
 func (f *fakeHelpdesk) CreateEmailInbox(_ context.Context, in libredesk.NewEmailInbox) (int64, error) {
 	f.mu.Lock()

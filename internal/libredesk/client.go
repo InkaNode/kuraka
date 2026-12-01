@@ -61,6 +61,8 @@ type Inbox struct {
 	Channel string `json:"channel"`
 	From    string `json:"from"`
 	Enabled bool   `json:"enabled"`
+	// ClientDomain is the domain the helpdesk groups the inbox under; empty until set.
+	ClientDomain string `json:"client_domain"`
 }
 
 // MailServer is one IMAP or SMTP endpoint. TLS is "tls", "starttls" or "none".
@@ -895,6 +897,16 @@ func (c *Client) RenameEmailInbox(ctx context.Context, id int64, name, from stri
 	}
 	inbox["name"], inbox["from"] = name, from
 	return c.do(ctx, http.MethodPut, path, inbox, nil)
+}
+
+// SetInboxDomain stores the client domain the inbox switcher groups an inbox
+// under. A missing inbox, or a Libredesk without the endpoint, yields ErrNotFound.
+func (c *Client) SetInboxDomain(ctx context.Context, id int64, domain string) error {
+	err := c.do(ctx, http.MethodPut, "/api/v1/inboxes/"+strconv.FormatInt(id, 10)+"/client-domain", map[string]string{"client_domain": domain}, nil)
+	if ae, ok := errors.AsType[*APIError](err); ok && ae.Status == http.StatusNotFound {
+		return ErrNotFound
+	}
+	return err
 }
 
 // DeleteInbox deletes an inbox. A missing inbox yields ErrNotFound.

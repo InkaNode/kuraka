@@ -100,6 +100,7 @@ func run() error {
 	metricsDone := jobs.StartMetrics(ctx, st, sw, cfg, log)
 	updatesDone := app.StartUpdateChecks(ctx)
 	activationDone := app.StartHelpdeskActivation(ctx)
+	inboxDomainsDone := app.StartInboxDomains(ctx)
 	rizamoDone := app.StartRizamoDelivery(ctx)
 	defer func() {
 		stop()
@@ -107,6 +108,7 @@ func run() error {
 		<-metricsDone
 		<-updatesDone
 		<-activationDone
+		<-inboxDomainsDone
 		<-rizamoDone
 	}()
 	purgeDone := make(chan struct{})

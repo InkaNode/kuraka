@@ -124,6 +124,10 @@ Errors: `{"error": {"code": "not_found", "message": "..."}}` with a matching HTT
 
 The `social` routes that call Rizamo (`accounts`, `connect`, link) and `POST /rizamo/test` and `/rizamo/webhook` answer `409 rizamo_not_configured` without a key, and `502 rizamo_error` with Rizamo's explanation in `params.detail` when it refuses a call.
 
+### Inbox client domain
+
+The helpdesk's inbox switcher groups every inbox under the client domain it belongs to. Libredesk (Kuraka's patch) keeps it in `inboxes.client_domain`, returned by `GET /api/v1/inboxes`, and Kuraka sets it with `PUT /api/v1/inboxes/{id}/client-domain` (`{client_domain}`, permission `inboxes:manage`, empty clears it). Kuraka calls it right after it creates any inbox (mailbox link, live chat, WhatsApp by QR or official, Instagram, Messenger), best effort. `StartInboxDomains` also runs 30 seconds after start and every 15 minutes: for each non-pending helpdesk it reads the inboxes and sets the domain of those Kuraka made (`helpdesk_links`, `livechats`, `meta_channels`, `rizamo_channels`, through `domains.name`) whose stored domain differs. That backfills inboxes that existed before and heals a failed call, with no action from the user. A Libredesk without the endpoint answers 404, which is ignored. An inbox with no domain is grouped by the domain of its address, then under "Other"; renaming an inbox in Libredesk does not change its group.
+
 ### Instagram and Messenger through Rizamo
 
 Libredesk (Kuraka's patch `feat-inboxes-Messenger-and-Instagram-channels`) has `messenger` and `instagram` inboxes that speak Meta's API. Kuraka stands in for Meta in both directions.

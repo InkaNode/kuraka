@@ -322,6 +322,7 @@ func (s *Server) createLiveChat(_ http.ResponseWriter, r *http.Request) (any, er
 	if err != nil {
 		return nil, helpdeskFailure("Live chat creation failed", err)
 	}
+	s.tagInbox(r.Context(), client, d.Name, inboxID)
 	lc, err := s.st.CreateLiveChat(r.Context(), store.LiveChat{DomainID: d.ID, HelpdeskID: in.HelpdeskID, InboxID: inboxID, InboxUUID: uuid, Name: in.Name, WebsiteURL: in.Website})
 	if err != nil {
 		ctx, cancel := cleanupContext(r.Context())

@@ -483,6 +483,7 @@ func (s *Server) linkSocial(_ http.ResponseWriter, r *http.Request) (any, error)
 	inboxID, err := desk.CreateMetaInbox(r.Context(), libredesk.MetaInbox{Name: in.Name, Channel: deskChannel(ch.Network),
 		PageID: pageID, AccessToken: token, AppSecret: secret, VerifyToken: verify})
 	if err == nil {
+		s.tagInbox(r.Context(), desk, d.Name, inboxID)
 		if err = s.st.SetRizamoInbox(r.Context(), ch.ID, inboxID); err != nil {
 			cleanup, cancel := cleanupContext(r.Context())
 			defer cancel()
