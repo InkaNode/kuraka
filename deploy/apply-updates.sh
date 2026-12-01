@@ -28,6 +28,7 @@ DIR=$DEPLOY/updates
 # Matches the upstream image of older bundles and Kuraka's patched build.
 IMAGE_RE='s#(image: )(libredesk/libredesk|ghcr\.io/inkanode/libredesk):(v[0-9][0-9A-Za-z.-]*|sha-[0-9a-f]{40})#\1'
 DESK_IMAGE=ghcr.io/inkanode/libredesk
+DESK_SETTINGS_VERSION=1
 ENV_FILE=$DEPLOY/.env
 COMPOSE=(docker compose --project-directory "$DEPLOY" -f "$DEPLOY/docker-compose.yml" --env-file "$ENV_FILE")
 # The STALWART_VERSION default in docker-compose.yml.
@@ -51,16 +52,67 @@ shopt -s nullglob
 PRIVATE=$DEPLOY/.updates-tmp
 install -d -m 0700 "$PRIVATE"
 
-# write_result FILE TAG STATUS MESSAGE CURRENT [COMMIT] [VERSION]
+# write_result FILE TAG STATUS MESSAGE CURRENT [COMMIT] [VERSION] [SETTINGS_VERSION]
 # VERSION is the upstream version of CURRENT, for Libredesk.
 write_result() {
   local tmp
   tmp=$(mktemp "$PRIVATE/result.XXXXXX")
   jq -n --arg tag "$2" --arg status "$3" --arg message "$4" --arg current "$5" \
     --arg commit "${6:-}" --arg version "${7:-}" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    '{tag: $tag, status: $status, message: $message, at: $at, current: $current, commit: $commit, version: $version}' >"$tmp"
+    --argjson settings_version "${8:-0}" \
+    '{tag: $tag, status: $status, message: $message, at: $at, current: $current, commit: $commit, version: $version, settings_version: $settings_version}' >"$tmp"
   chmod 644 "$tmp"
   mv -T "$tmp" "$1"
+}
+
+# Match the generated bundle's app environment and keep the compose file intact on failure.
+ensure_desk_settings() {
+  local file=$1 tmp
+  tmp=$(mktemp "$file.XXXXXX") || return 1
+  if awk '
+    BEGIN {
+      wa = "LIBREDESK_WHATSAPP__API_URL:"
+      meta = "LIBREDESK_META__API_URL:"
+      url[wa] = "http://kuraka:8080/wa"
+      url[meta] = "http://kuraka:8080/meta"
+    }
+    /^[^ #[:space:]]/ { services = /^services:[[:space:]]*(#.*)?$/; app = env = 0 }
+    services && /^  [^ #[:space:]]/ { app = /^  app:[[:space:]]*(#.*)?$/; env = 0 }
+    app && /^    [^ #[:space:]]/ { env = /^    environment:[[:space:]]*(#.*)?$/ }
+    {
+      lines[NR] = $0
+      if (!env) next
+      match($0, /^ +/)
+      spaces[NR] = substr($0, 1, RLENGTH)
+      if ($1 == "LIBREDESK_SYSTEM_USER_PASSWORD:" && RLENGTH > 4) {
+        if (anchor) exit 1
+        anchor = NR
+      }
+      if ($1 in url) keys[NR] = $1
+    }
+    END {
+      if (!anchor) exit 1
+      indent = spaces[anchor]
+      for (i in keys) if (spaces[i] == indent) present[keys[i]] = 1
+      for (i = 1; i <= NR; i++) {
+        key = keys[i]
+        if (key != "" && spaces[i] == indent) {
+          if (!written[key]++) print indent key " " url[key]
+        } else print lines[i]
+        if (i == anchor) {
+          if (!present[wa]) print indent wa " " url[wa]
+          if (!present[meta]) print indent meta " " url[meta]
+        }
+      }
+    }' "$file" >"$tmp" && chmod --reference="$file" "$tmp" && mv -T "$tmp" "$file"; then
+    return 0
+  fi
+  rm -f -- "$tmp"
+  return 1
+}
+
+desk_image() {
+  sed -n -E 's#^[[:space:]]*image: ((libredesk/libredesk|ghcr\.io/inkanode/libredesk):(v[0-9][0-9A-Za-z.-]*|sha-[0-9a-f]{40}))[[:space:]]*$#\1#p' "$1" | head -n 1
 }
 
 # update CONTAINER TAG backs up the database, switches the image tag and
@@ -71,7 +123,7 @@ update() {
     { ERROR="container not found"; return 1; }
   compose_file=$desk_dir/docker-compose.yml
   [[ $desk_dir == /* && -f $compose_file ]] || { ERROR="docker-compose.yml not found"; return 1; }
-  old_image=$(sed -n -E 's#^[[:space:]]*image: ((libredesk/libredesk|ghcr\.io/inkanode/libredesk):(v[0-9][0-9A-Za-z.-]*|sha-[0-9a-f]{40}))[[:space:]]*$#\1#p' "$compose_file" | head -n 1)
+  old_image=$(desk_image "$compose_file")
   old=${old_image##*:}
   [[ -n $old ]] || { ERROR="libredesk image not found in docker-compose.yml"; return 1; }
 
@@ -86,6 +138,7 @@ update() {
 
   changed=1
   sed -i -E "$IMAGE_RE$DESK_IMAGE:$tag#" "$compose_file" || { ERROR="could not edit docker-compose.yml"; return 1; }
+  ensure_desk_settings "$compose_file" || { ERROR="could not set Libredesk channel settings in docker-compose.yml"; return 1; }
   since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   (cd "$desk_dir" && docker compose pull app) >&2 || { ERROR="could not pull libredesk:$tag"; return 1; }
   # From here the new version may have migrated the database.
@@ -245,10 +298,18 @@ install_desk() {
     # Passed through the environment, not argv, so ps never shows it.
     if KURAKA_BUNDLE_SYSTEM_PASSWORD=$password docker run --rm --network none -e KURAKA_BUNDLE_SYSTEM_PASSWORD "$image" bundle "$name" "$host" |
       tar -xf - -C "$desk_dir"; then
-      # The installer may partially start Compose even when it fails.
-      started=1
-      (cd "$desk_dir" && KURAKA_DEPLOY="$DEPLOY" sh install.sh) >&2 && return 0
-      ERROR="Libredesk install failed"
+      image=$(desk_image "$desk_dir/docker-compose.yml")
+      if [[ -n $image ]] && ensure_desk_settings "$desk_dir/docker-compose.yml"; then
+        # The installer may partially start Compose even when it fails.
+        started=1
+        if (cd "$desk_dir" && KURAKA_DEPLOY="$DEPLOY" sh install.sh) >&2; then
+          installed_tag=${image##*:}
+          return 0
+        fi
+        ERROR="Libredesk install failed"
+      else
+        ERROR="could not set Libredesk channel settings in docker-compose.yml"
+      fi
     else
       ERROR="could not render Libredesk bundle"
     fi
@@ -262,7 +323,7 @@ install_desk() {
 for request in "$DIR"/install-*.json; do
   [[ $request == *.result.json ]] && continue
   [[ -f $request && ! -L $request ]] || continue
-  name= host= password= ERROR=
+  name= host= password= installed_tag= ERROR=
   name=$(jq -r '.name // empty' "$request" 2>/dev/null) || name=
   host=$(jq -r '.host // empty' "$request" 2>/dev/null) || host=
   password=$(jq -r '.system_password // empty' "$request" 2>/dev/null) || password=
@@ -275,7 +336,7 @@ for request in "$DIR"/install-*.json; do
   fi
   log "$name: installing Libredesk"
   if install_desk "$name" "$host" "$password"; then
-    write_result "$DIR/install-$name.result.json" "" ok "" ""
+    write_result "$DIR/install-$name.result.json" "$installed_tag" ok "" "$installed_tag" "" "" "$DESK_SETTINGS_VERSION"
     log "$name: installed"
   else
     log "$name: $ERROR"
@@ -303,15 +364,21 @@ for request in "$DIR"/libredesk-*.json; do
   result=$DIR/libredesk-$container.result.json
   log "$container: updating to $tag"
   if update "$container" "$tag"; then
-    write_result "$result" "$tag" ok "" "$tag" "" "$version"
+    write_result "$result" "$tag" ok "" "$tag" "" "$version" "$DESK_SETTINGS_VERSION"
     log "$container: running $tag"
   else
     log "$container: $ERROR"
     rollback
-    current=${old:-$(jq -r '.current // empty' "$result" 2>/dev/null || true)}
+    current=$old
     # The previous result knows the version of a sha-<commit> tag.
-    version=$(jq -r --arg current "$current" 'select(.current == $current) | .version // empty' "$result" 2>/dev/null || true)
-    write_result "$result" "$tag" error "$ERROR" "$current" "" "$version"
+    version= settings_version=0
+    if [[ -f $result && ! -L $result ]]; then
+      current=${current:-$(jq -r '.current // empty' "$result" 2>/dev/null || true)}
+      version=$(jq -r --arg current "$current" 'select(.current == $current) | .version // empty' "$result" 2>/dev/null || true)
+      settings_version=$(jq -r --arg current "$current" --argjson version "$DESK_SETTINGS_VERSION" \
+        'if .current == $current and .settings_version == $version then $version else 0 end' "$result" 2>/dev/null) || settings_version=0
+    fi
+    write_result "$result" "$tag" error "$ERROR" "$current" "" "$version" "$settings_version"
   fi
   rm -f "$request"
 done

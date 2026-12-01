@@ -80,8 +80,11 @@ func (s *Server) createWhatsAppQR(_ http.ResponseWriter, r *http.Request) (any, 
 	if in.Name == "" || utf8.RuneCountInString(in.Name) > 128 {
 		return nil, invalid("name")
 	}
-	_, client, err := s.tenantHelpdesk(r.Context(), d, in.HelpdeskID)
+	helpdesk, client, err := s.tenantHelpdesk(r.Context(), d, in.HelpdeskID)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.channelSettingsError(helpdesk); err != nil {
 		return nil, err
 	}
 	c, err := s.wa.NewChannel(r.Context(), d.ID, in.HelpdeskID, in.Name)

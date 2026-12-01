@@ -429,7 +429,7 @@ func (s *Server) linkSocial(_ http.ResponseWriter, r *http.Request) (any, error)
 		return nil, invalid("account_id")
 	}
 	state(r).detail = in.AccountID
-	_, desk, err := s.tenantHelpdesk(r.Context(), d, in.HelpdeskID)
+	helpdesk, desk, err := s.tenantHelpdesk(r.Context(), d, in.HelpdeskID)
 	if err != nil {
 		return nil, err
 	}
@@ -458,6 +458,9 @@ func (s *Server) linkSocial(_ http.ResponseWriter, r *http.Request) (any, error)
 	}
 	if !slices.Contains(account.Capabilities, "messages") {
 		return nil, rizamoNoMessages
+	}
+	if err := s.channelSettingsError(helpdesk); err != nil {
+		return nil, err
 	}
 	token, secret, verify := rand.Text()+rand.Text(), rand.Text()+rand.Text(), rand.Text()
 	enc, err := s.box.Seal([]byte(secret))

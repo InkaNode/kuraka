@@ -2,7 +2,7 @@ import { h, mount } from '../core/h.js';
 import { t } from '../core/i18n.js';
 import { api } from '../core/api.js';
 import { button, field, card, badge, errorBox, modal, confirmDialog, toast } from '../core/ui.js';
-import { helpdeskError } from './domain-helpdesk.js';
+import { helpdeskError, channelSettingsNotice, showChannelSettings } from './domain-helpdesk.js';
 import { readyHelpdesks, noHelpdeskDialog, helpdeskSelect } from './domain-whatsapp.js';
 
 const STATUS_KIND = { connected: 'ok', expiring: 'warn', disconnected: 'danger', missing: 'danger', unknown: 'neutral' };
@@ -48,6 +48,7 @@ async function connectDialog(view, notice, onDone) {
   const status = h('p', { role: 'status', 'aria-live': 'polite' }, t('social.accounts.loading'));
   const list = h('ul', { class: 'channel-list stack gap-2' });
   const problem = h('div', {});
+  showChannelSettings(view, helpdesks, helpdesk, problem);
   let busy = false;
   const body = h('div', { class: 'stack gap-2' },
     helpdesk ? field({ label: t('helpdesk.select'), input: helpdesk }) : null,
@@ -68,7 +69,10 @@ async function connectDialog(view, notice, onDone) {
     mount(problem);
     try { await fn(); }
     catch (err) {
-      if (dialog.el.isConnected) { mount(problem, errorBox(socialError(err))); problem.firstChild.focus(); }
+      if (dialog.el.isConnected) {
+        mount(problem, err?.code === 'helpdesk_channel_settings' ? channelSettingsNotice(view, err.params) : errorBox(socialError(err)));
+        problem.firstChild.focus();
+      }
     } finally {
       busy = false;
       controls.forEach(el => { el.disabled = false; });

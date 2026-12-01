@@ -1,6 +1,6 @@
 import { h, mount } from '../core/h.js';
 import { t, formatDate } from '../core/i18n.js';
-import { api } from '../core/api.js';
+import { api, errorMessage } from '../core/api.js';
 import { button, field, textInput, select, badge, spinner, errorBox, modal, confirmDialog, toast, formError, submitForm } from '../core/ui.js';
 
 const CONCURRENCY = 4;
@@ -12,6 +12,39 @@ export function helpdeskError(err) {
   if (err?.code === 'conflict') return { message: t('helpdesk.error.conflict') };
   if (err?.code === 'shared_mailbox') return { message: t('helpdesk.shared') };
   return err;
+}
+
+export function channelSettingsNotice(view, params) {
+  const updating = params.state === 'updating';
+  const canUpdate = view.me.role === 'superadmin' && !updating && Boolean(params.helpdesk_id);
+  const message = { message: t(updating ? 'helpdesk.channels.updating' : canUpdate ? 'helpdesk.channels.required' : 'helpdesk.channels.askAdmin') };
+  const box = errorBox(message);
+  if (canUpdate) {
+    box.append(button({ label: t('helpdesk.channels.update'), onClick: async event => {
+      const trigger = event.currentTarget;
+      trigger.disabled = true;
+      try {
+        await api('POST', `/helpdesks/${encodeURIComponent(params.helpdesk_id)}/update`);
+        box.setAttribute('role', 'status');
+        box.replaceChildren(t('helpdesk.channels.updating'));
+        box.focus();
+      } catch (err) {
+        toast(errorMessage(err), 'danger');
+        trigger.disabled = false;
+      }
+    } }));
+  }
+  return box;
+}
+
+export function showChannelSettings(view, helpdesks, select, problem) {
+  function show() {
+    const desk = select ? helpdesks.find(item => item.id === Number(select.value)) : helpdesks[0];
+    const state = desk?.channel_settings_update;
+    mount(problem, state ? channelSettingsNotice(view, { state, helpdesk_id: desk.id }) : null);
+  }
+  select?.addEventListener('change', show);
+  show();
 }
 
 function fill(el, links) {

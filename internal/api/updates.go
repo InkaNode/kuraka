@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -165,13 +166,14 @@ func deskURL(h store.Helpdesk) string { return "https://" + h.Name }
 // compose project runs after the attempt and Version its upstream version
 // (Libredesk only).
 type updateResult struct {
-	Tag     string `json:"tag"`
-	Commit  string `json:"commit"`
-	Status  string `json:"status"`
-	Message string `json:"message"`
-	At      string `json:"at"`
-	Current string `json:"current"`
-	Version string `json:"version"`
+	Tag             string `json:"tag"`
+	Commit          string `json:"commit"`
+	Status          string `json:"status"`
+	Message         string `json:"message"`
+	At              string `json:"at"`
+	Current         string `json:"current"`
+	Version         string `json:"version"`
+	SettingsVersion int    `json:"settings_version"`
 }
 
 // latestTags returns the versions to offer. Libredesk and the web interface
@@ -183,24 +185,24 @@ func (s *Server) latestTags() (libredesk, webui, stalwart string) {
 	return provision.LibredeskTag(), s.updates.kuraka.Tag, s.updates.stalwart
 }
 
-// requestVersion reads the pending request <name>.json or last result
-// <name>.result.json the host timer left in the updates directory. It returns
-// the running tag, its upstream version and its state against latest; tag and
-// upstream are the installed ones when there is no result.
-func (s *Server) requestVersion(name, tag, upstream, latest string) (current, shown, status, message string) {
-	current, shown = tag, upstream
+func (s *Server) versionResult(name string) (result updateResult) {
 	if s.cfg.UpdatesDir == "" {
-		return current, shown, versionState(current, latest), ""
+		return result
 	}
-	base := filepath.Join(s.cfg.UpdatesDir, name)
-	var result updateResult
-	if f, err := os.Open(base + ".result.json"); err == nil {
+	if f, err := os.Open(filepath.Join(s.cfg.UpdatesDir, name+".result.json")); err == nil {
 		err = json.NewDecoder(io.LimitReader(f, 64<<10)).Decode(&result)
 		f.Close()
 		if err != nil || !stableTag.MatchString(result.Tag) && !deskTag.MatchString(result.Tag) {
 			result = updateResult{}
 		}
 	}
+	return result
+}
+
+// requestVersion combines the last host result with any pending request.
+func (s *Server) requestVersion(name, tag, upstream, latest string, result updateResult) (shown, status, message string) {
+	current := tag
+	shown = upstream
 	switch {
 	case stableTag.MatchString(result.Current) || deskTag.MatchString(result.Current):
 		current, shown = result.Current, result.Version
@@ -213,17 +215,50 @@ func (s *Server) requestVersion(name, tag, upstream, latest string) (current, sh
 			shown = upstream
 		}
 	}
-	if _, err := os.Stat(base + ".json"); err == nil {
-		return current, shown, "updating", ""
+	if s.cfg.UpdatesDir != "" {
+		if _, err := os.Stat(filepath.Join(s.cfg.UpdatesDir, name+".json")); err == nil {
+			return shown, "updating", ""
+		}
 	}
 	if result.Status == "error" && result.Tag == latest {
 		message = result.Message
 		if len(message) > 300 {
 			message = message[:300]
 		}
-		return current, shown, "error", message
+		return shown, "error", message
 	}
-	return current, shown, versionState(current, latest), ""
+	return shown, versionState(current, latest), ""
+}
+
+// Settings version 1 attests both channel URLs from deploy/apply-updates.sh.
+func (s *Server) deskUpdateState(container string) (shown, status, message string, settingsRequired bool) {
+	name := "libredesk-" + container
+	result := s.versionResult(name)
+	installed := s.versionResult("install-" + strings.TrimSuffix(strings.TrimPrefix(container, "kuraka-"), "-desk"))
+	settingsRequired = s.cfg.UpdatesDir != "" && result.SettingsVersion < 1 && !(installed.Status == "ok" && installed.SettingsVersion >= 1)
+	tag := ""
+	if installed.Status == "ok" {
+		tag = installed.Tag
+	}
+	shown, status, message = s.requestVersion(name, tag, provision.LibredeskVersion, provision.LibredeskTag(), result)
+	if settingsRequired && status == "current" {
+		status = "available"
+	}
+	return shown, status, message, settingsRequired
+}
+
+func (s *Server) channelSettingsError(h store.Helpdesk) error {
+	container := deskContainer(h)
+	if container == "" || s.cfg.UpdatesDir == "" {
+		return nil
+	}
+	_, status, _, required := s.deskUpdateState(container)
+	if !required {
+		return nil
+	}
+	return &apiError{status: 409, code: "helpdesk_channel_settings", message: "The helpdesk needs a channel settings update", params: map[string]string{
+		"helpdesk_id": strconv.FormatInt(h.ID, 10), "state": status,
+	}}
 }
 
 func (s *Server) kurakaState(latest releases.Release) (status, message string) {
@@ -256,7 +291,7 @@ func (s *Server) updatesBody(ctx context.Context) (any, error) {
 	s.updates.mu.Lock()
 	checkedAt, checkErr, kuraka := s.updates.checkedAt, s.updates.err, s.updates.kuraka
 	s.updates.mu.Unlock()
-	libredesk, webui, stalwart := s.latestTags()
+	_, webui, stalwart := s.latestTags()
 	applied, err := s.st.GetSetting(ctx, webuiSetting)
 	if err != nil {
 		return nil, err
@@ -293,15 +328,18 @@ func (s *Server) updatesBody(ctx context.Context) (any, error) {
 			continue
 		}
 		// Without a result the installed tag is unknown, so an update is offered.
-		_, current, status, message := s.requestVersion("libredesk-"+container, "", provision.LibredeskVersion, libredesk)
+		current, status, message, settingsRequired := s.deskUpdateState(container)
 		row := map[string]any{"id": h.ID, "name": h.Name, "current": current, "state": status}
 		updateKind(row, current, provision.LibredeskVersion)
+		if settingsRequired {
+			row["settings_required"] = true
+		}
 		if message != "" {
 			row["message"] = message
 		}
 		desks = append(desks, row)
 	}
-	_, current, status, message := s.requestVersion("stalwart", s.cfg.StalwartVersion, s.cfg.StalwartVersion, stalwart)
+	current, status, message := s.requestVersion("stalwart", s.cfg.StalwartVersion, s.cfg.StalwartVersion, stalwart, s.versionResult("stalwart"))
 	server := map[string]any{"latest": stalwart, "current": current, "state": status}
 	addonCompatibility(server, "stalwart", stalwart)
 	if message != "" {
@@ -410,7 +448,7 @@ func (s *Server) updateHelpdesk(_ http.ResponseWriter, r *http.Request) (any, er
 	s.updates.requestMu.Lock()
 	defer s.updates.requestMu.Unlock()
 	// A failed attempt can be retried; it is reported as "error".
-	switch _, _, status, _ := s.requestVersion("libredesk-"+container, "", provision.LibredeskVersion, latest); status {
+	switch _, status, _, _ := s.deskUpdateState(container); status {
 	case "updating":
 		return nil, conflict("Helpdesk update already in progress")
 	case "available", "error":
@@ -440,7 +478,7 @@ func (s *Server) updateStalwart(_ http.ResponseWriter, r *http.Request) (any, er
 	_, _, latest := s.latestTags()
 	s.updates.requestMu.Lock()
 	defer s.updates.requestMu.Unlock()
-	switch _, _, status, _ := s.requestVersion("stalwart", s.cfg.StalwartVersion, s.cfg.StalwartVersion, latest); status {
+	switch _, status, _ := s.requestVersion("stalwart", s.cfg.StalwartVersion, s.cfg.StalwartVersion, latest, s.versionResult("stalwart")); status {
 	case "updating":
 		return nil, conflict("Stalwart update already in progress")
 	case "available", "error":

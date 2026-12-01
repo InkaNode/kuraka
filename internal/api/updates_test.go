@@ -84,12 +84,13 @@ type kurakaReply struct {
 }
 
 type deskReply struct {
-	ID      int64
-	Name    string
-	Current string
-	State   string
-	Kind    string
-	Message string
+	ID               int64
+	Name             string
+	Current          string
+	State            string
+	Kind             string
+	Message          string
+	SettingsRequired bool `json:"settings_required"`
 }
 
 type libredeskReply struct {
@@ -123,7 +124,7 @@ func TestUpdatesStatusAndCheck(t *testing.T) {
 	if !v.UpdatesDir || len(v.Libredesk.Helpdesks) != 1 || v.Stalwart.Current != "v1.0.2" {
 		t.Fatalf("first read: %+v", v)
 	}
-	if d := v.Libredesk.Helpdesks[0]; d.ID != desk || d.Current != provision.LibredeskVersion || d.State != "available" || d.Kind != "patches" {
+	if d := v.Libredesk.Helpdesks[0]; d.ID != desk || d.Current != provision.LibredeskVersion || d.State != "available" || d.Kind != "patches" || !d.SettingsRequired {
 		t.Fatalf("desk on first read: %+v", d)
 	}
 	if v.CheckedAt == nil || v.Error != "" || v.Libredesk.Latest != provision.LibredeskVersion || v.Libredesk.Helpdesks[0].State != "available" ||
@@ -285,8 +286,23 @@ func TestUpdateHelpdesk(t *testing.T) {
 	}
 	writeResult(fmt.Sprintf(`{"tag":%q,"status":"ok","message":"","at":"2026-11-04T10:05:00Z","current":%q}`, provision.LibredeskTag(), provision.LibredeskTag()))
 	d = decodeUpdates(t, h.root.do("GET", "/updates", nil, 200)).Libredesk.Helpdesks[0]
-	if d.State != "current" || d.Current != provision.LibredeskVersion || d.Message != "" {
-		t.Fatalf("ok result: %+v", d)
+	if d.State != "available" || !d.SettingsRequired || d.Current != provision.LibredeskVersion {
+		t.Fatalf("legacy same-tag result: %+v", d)
+	}
+	v = decodeUpdates(t, h.root.do("POST", path, nil, 200))
+	if v.Libredesk.Helpdesks[0].State != "updating" {
+		t.Fatalf("same-tag request: %+v", v.Libredesk.Helpdesks[0])
+	}
+	if sameTag, err := os.ReadFile(request); err != nil || string(sameTag) != string(data) {
+		t.Fatalf("same-tag request file: %s, %v", sameTag, err)
+	}
+	if err := os.Remove(request); err != nil {
+		t.Fatal(err)
+	}
+	writeResult(fmt.Sprintf(`{"tag":%q,"status":"ok","current":%q,"settings_version":1}`, provision.LibredeskTag(), provision.LibredeskTag()))
+	d = decodeUpdates(t, h.root.do("GET", "/updates", nil, 200)).Libredesk.Helpdesks[0]
+	if d.State != "current" || d.SettingsRequired || d.Current != provision.LibredeskVersion || d.Message != "" {
+		t.Fatalf("settings applied: %+v", d)
 	}
 	h.root.do("POST", path, nil, 409) // nothing to update
 
@@ -308,6 +324,50 @@ func TestUpdateHelpdesk(t *testing.T) {
 	assertCode(t, h.root.do("POST", path, nil, 409), "updates_disabled")
 	if v := decodeUpdates(t, h.root.do("GET", "/updates", nil, 200)); v.UpdatesDir {
 		t.Fatal("updates_dir must be false")
+	}
+}
+
+func TestHelpdeskChannelSettingsReadiness(t *testing.T) {
+	h, _, dir, desk, external := updatesHarness(t)
+	ctx := context.Background()
+	managed, err := h.st.GetHelpdesk(ctx, desk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := h.st.GetHelpdesk(ctx, external)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.s.channelSettingsError(other); err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := h.s.channelSettingsError(managed).(*apiError); !ok || e.code != "helpdesk_channel_settings" || e.params["state"] != "available" || e.params["helpdesk_id"] != fmt.Sprint(desk) {
+		t.Fatalf("legacy helpdesk: %+v", e)
+	}
+	for _, row := range array(t, h.root.do("GET", "/helpdesks", nil, 200)) {
+		if row["id"] == float64(desk) && row["channel_settings_update"] != "available" {
+			t.Fatalf("helpdesk selection: %v", row)
+		}
+	}
+	install := filepath.Join(dir, "install-acme.result.json")
+	for _, tc := range []struct {
+		status string
+		ready  bool
+	}{
+		{"error", false},
+		{"ok", true},
+	} {
+		body := fmt.Sprintf(`{"tag":%q,"status":%q,"settings_version":1}`, provision.LibredeskTag(), tc.status)
+		if err := os.WriteFile(install, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.s.channelSettingsError(managed); (err == nil) != tc.ready {
+			t.Fatalf("%s install: %v", tc.status, err)
+		}
+	}
+	_, status, _, required := h.s.deskUpdateState(deskContainer(managed))
+	if status != "current" || required {
+		t.Fatalf("new install: %s, settings required: %v", status, required)
 	}
 }
 

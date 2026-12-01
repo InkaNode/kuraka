@@ -259,7 +259,13 @@ func (s *Server) helpdesks(_ http.ResponseWriter, r *http.Request) (any, error) 
 	rows, err := s.st.ListHelpdesks(r.Context(), scope)
 	out := make([]any, 0, len(rows))
 	for _, h := range rows {
-		out = append(out, helpdeskJSON(h))
+		row := helpdeskJSON(h)
+		if container := deskContainer(h); h.Status == "ready" && container != "" && s.cfg.UpdatesDir != "" {
+			if _, status, _, required := s.deskUpdateState(container); required {
+				row["channel_settings_update"] = status
+			}
+		}
+		out = append(out, row)
 	}
 	return out, err
 }

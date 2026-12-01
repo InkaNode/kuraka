@@ -2,7 +2,7 @@ import { h, mount } from '../core/h.js';
 import { t } from '../core/i18n.js';
 import { api } from '../core/api.js';
 import { button, field, textInput, select, card, copyButton, errorBox, modal, confirmDialog, toast, formError, submitForm, badge } from '../core/ui.js';
-import { helpdeskError } from './domain-helpdesk.js';
+import { helpdeskError, channelSettingsNotice, showChannelSettings } from './domain-helpdesk.js';
 import { publicURL } from './domain-livechat.js';
 
 const PAIRING_POLL_MS = 2000;
@@ -65,20 +65,30 @@ async function connectDialog(view, notice, onDone) {
   if (!helpdesks.length) { noHelpdeskDialog(); return; }
 
   const helpdesk = helpdeskSelect(helpdesks);
+  const problem = h('div', {});
+  showChannelSettings(view, helpdesks, helpdesk, problem);
   const name = textInput({ required: true, maxlength: 128, autocomplete: 'off', value: `WhatsApp ${view.domain.name}` });
   const form = h('form', { class: 'stack gap-2' },
     h('p', {}, t('whatsapp.qr.dialog.intro')),
     helpdesk ? field({ label: t('helpdesk.select'), input: helpdesk }) : null,
+    problem,
     field({ label: t('livechat.name'), input: name, help: t('whatsapp.name.help') }),
     button({ label: t('whatsapp.qr.show'), variant: 'primary', type: 'submit' }));
   submitForm(form, async () => {
+    mount(problem);
     name.removeAttribute('aria-invalid');
     const result = await api('POST', `${whatsAppPath(view)}/qr`, { name: name.value.trim(), helpdesk_id: Number(helpdesk?.value ?? helpdesks[0].id) });
     // Closed while creating: the channel exists, so only refresh the list.
     if (!dialog.el.isConnected) { onDone(); return; }
     dialog.close();
     pairingDialog(view, result, async () => result, onDone);
-  }, { onError: err => {
+  }, { lock: [helpdesk], onError: err => {
+    if (err?.code === 'helpdesk_channel_settings') {
+      const box = channelSettingsNotice(view, err.params);
+      mount(problem, box);
+      box.focus();
+      return;
+    }
     if (err?.code !== 'invalid_input' || err.message !== 'Invalid name') { formError(form, qrError(err)); return; }
     formError(form, { message: t('whatsapp.invalid.name') });
     name.setAttribute('aria-invalid', 'true');

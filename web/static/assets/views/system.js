@@ -34,9 +34,10 @@ export async function systemView() {
           ? h('a', { href: row.url, target: '_blank', rel: 'noopener' }, t('system.updates.changes')) : null) },
       { label: t('system.updates.status'), render: row => h('div', { class: 'stack gap-1' },
         h('div', { class: 'row gap-1' },
-          badge(t(row.state === 'available' && ['version', 'commits', 'patches'].includes(row.kind)
+          badge(t(row.state === 'available' && !(row.settings_required && row.kind === 'patches') && ['version', 'commits', 'patches'].includes(row.kind)
             ? `system.updates.available.${row.kind}` : `system.updates.state.${row.state}`, { latest: row.latest }), UPDATE_BADGE[row.state] || 'neutral'),
           row.state === 'waiting' ? infoTip(t('system.updates.waiting', { latest: row.latest, supported: row.supported })) : null),
+        row.settings_required ? h('span', { class: 'muted' }, t('system.updates.settingsRequired')) : null,
         row.state !== 'waiting' && row.message ? h('span', { class: 'muted' }, row.message) : null) },
       // Failed server updates can be retried.
       { label: t('system.updates.actions'), render: row => (row.state === 'available' || (row.key !== 'webui' && row.state === 'error'))
