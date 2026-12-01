@@ -2,13 +2,66 @@ import '../i18n/integrations.js';
 import { h, mount } from '../core/h.js';
 import { api, ApiError, errorMessage } from '../core/api.js';
 import { t, formatDate } from '../core/i18n.js';
-import { button, card, checkbox, field, textInput, select, pageHeader, table, emptyState, modal, confirmDialog, formError, toast, secretOnce } from '../core/ui.js';
+import { button, card, checkbox, field, textInput, select, pageHeader, table, emptyState, modal, confirmDialog, formError, submitForm, badge, errorBox, toast, secretOnce } from '../core/ui.js';
+import { rizamoError } from './domain-social.js';
+
+// rizamoCard stores the superadmin's Rizamo API key; the key is never read back.
+function rizamoCard(initial) {
+  const heading = h('h2', { tabindex: -1 }, 'Rizamo');
+  const status = h('div', { class: 'row gap-1', role: 'status', 'aria-live': 'polite' });
+  const body = h('div', { class: 'stack gap-2' });
+
+  function draw(state, problem) {
+    if (state.error) { mount(status); mount(body, errorBox(state.error)); return; }
+    const { configured, webhook } = state;
+    mount(status,
+      badge(t(configured ? 'integrations.rizamo.configured' : 'integrations.rizamo.notConfigured'), configured ? 'ok' : 'neutral'),
+      configured ? badge(t(webhook.registered ? 'integrations.rizamo.webhookOn' : 'integrations.rizamo.webhookOff'), webhook.registered ? 'ok' : 'warn') : null);
+    const key = h('input', { type: 'password', class: 'mono', required: !configured, maxlength: 2048, autocomplete: 'new-password', spellcheck: 'false' });
+    const form = h('form', { class: 'stack gap-2' },
+      field({ label: t('integrations.rizamo.key'), input: key, help: t('integrations.rizamo.keyHelp') + (configured ? ` ${t('integrations.rizamo.keep')}` : '') }),
+      h('div', { class: 'row gap-1' },
+        button({ label: t('save'), variant: 'primary', type: 'submit' }),
+        configured ? button({ label: t('integrations.rizamo.remove'), icon: 'trash', variant: 'danger', onClick: remove }) : null));
+    submitForm(form, async () => {
+      key.removeAttribute('aria-invalid');
+      const value = key.value.trim();
+      // An empty field keeps the stored key and only registers the webhook again.
+      const next = value ? await api('PUT', '/rizamo', { api_key: value }) : await api('POST', '/rizamo/webhook');
+      if (next.webhook.registered) { draw(next); heading.focus(); toast(t('integrations.rizamo.saved')); }
+      else draw(next, { message: t('integrations.rizamo.webhookFailed', { detail: next.webhook.error || '' }) });
+    }, { onError: err => {
+      if (err?.code !== 'invalid_input') { formError(form, rizamoError(err)); return; }
+      formError(form, { message: t('integrations.rizamo.rejected') });
+      key.setAttribute('aria-invalid', 'true');
+      key.focus();
+    } });
+    mount(body, form);
+    if (problem) formError(form, problem);
+  }
+
+  async function remove() {
+    if (!await confirmDialog({ title: t('integrations.rizamo.removeTitle'), message: t('integrations.rizamo.removeMessage'),
+      confirmLabel: t('integrations.rizamo.remove'), danger: true })) return;
+    try {
+      await api('DELETE', '/rizamo');
+      draw(await api('GET', '/rizamo'));
+      heading.focus();
+      toast(t('integrations.rizamo.removed'));
+    } catch (err) { toast(errorMessage(rizamoError(err)), 'danger'); }
+  }
+
+  draw(initial);
+  return card(h('div', { class: 'stack gap-2' }, heading, h('p', { class: 'muted' }, t('integrations.rizamo.intro')), status, body));
+}
 
 export async function integrationsView(ctx) {
   const { me } = ctx;
   const admin = me.role === 'superadmin';
-  const [dns, helpdesks, tenants] = await Promise.all([
+  const [dns, helpdesks, tenants, rizamo] = await Promise.all([
     api('GET', '/dns-providers'), api('GET', '/helpdesks'), admin ? api('GET', '/tenants') : [],
+    // A failed status leaves the rest of the page usable.
+    admin ? api('GET', '/rizamo').catch(error => ({ error })) : null,
   ]);
   const rows = { dns, helpdesks };
   const paths = { dns: '/dns-providers', helpdesks: '/helpdesks' };
@@ -248,7 +301,8 @@ export async function integrationsView(ctx) {
     card(h('div', { class: 'stack gap-2' },
       h('div', { class: 'row gap-2' }, h('h2', { class: 'grow' }, t('integrations.helpdesk')),
         button({ label: t('integrations.connectHelpdesk'), icon: 'plus', variant: 'primary', onClick: () => connect('helpdesks') })),
-      h('p', { class: 'muted' }, t('integrations.helpdeskHelp')), helpdeskBody, admin ? bundleForm() : null)));
+      h('p', { class: 'muted' }, t('integrations.helpdeskHelp')), helpdeskBody, admin ? bundleForm() : null)),
+    admin ? rizamoCard(rizamo) : null);
   rows.helpdesks.filter(row => row.status === 'pending').forEach(row => activate(row, true));
   return root;
 }

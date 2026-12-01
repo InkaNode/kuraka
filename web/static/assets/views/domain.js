@@ -10,6 +10,7 @@ import { helpdeskBadges, helpdeskDialog } from './domain-helpdesk.js';
 import { showMigrations, migrationDialog } from './domain-migrations.js';
 import { liveChats } from './domain-livechat.js';
 import { whatsAppSection } from './domain-whatsapp.js';
+import { socialSection } from './domain-social.js';
 
 const TABS = ['mailboxes', 'aliases', 'dns', 'migrations'];
 const LONG_VALUE = 60;
@@ -25,6 +26,9 @@ export async function domainView(ctx) {
   catch (err) { return h('div', { class: 'stack gap-2' }, back, pageHeader(t('nav.domain')), errorBox(err)); }
 
   let active = TABS.includes(ctx.query.get('tab')) ? ctx.query.get('tab') : 'mailboxes';
+  // Back from Rizamo: the marker is dropped so a reload does not repeat it.
+  const socialReturn = ctx.query.has('social');
+  if (socialReturn) history.replaceState(history.state, '', `#/domains/${encodeURIComponent(id)}`);
   let token = 0;
   const panelId = uid('panel');
   const tabId = tab => `${panelId}-${tab}`;
@@ -46,6 +50,7 @@ export async function domainView(ctx) {
   // Context shared with the DNS, helpdesk and migration modules.
   const view = {
     get domain() { return domain; },
+    me: ctx.me, socialReturn,
     base, panel, current, show,
     cache: { links: new Map() },
     async loadMailboxes() { if (!mailboxes) await loadMailboxes(); return mailboxes; },
@@ -74,12 +79,13 @@ export async function domainView(ctx) {
     const notice = h('div', {});
     const chats = liveChats(view, mine, notice);
     const whatsApp = whatsAppSection(view, mine, notice);
+    const social = socialSection(view, mine, notice);
     const create = button({ label: t('mailbox.new'), icon: 'plus', variant: 'primary', onClick: () => mailboxDialog(null, notice) });
     const rows = [...mailboxes].sort((a, b) => a.email.localeCompare(b.email));
     const toolbar = h('div', { class: 'row gap-2' }, h('p', { class: 'muted grow' }, t('mailbox.count', { n: rows.length })), chats.add(), create);
     if (!rows.length) {
       mount(panel, notice, emptyState({ icon: 'inbox', title: t('mailbox.empty.title'), text: t('mailbox.empty.text'),
-        action: h('div', { class: 'row gap-1' }, chats.add(), button({ label: t('mailbox.new'), icon: 'plus', variant: 'primary', onClick: () => mailboxDialog(null, notice) })) }), chats.node, whatsApp.node);
+        action: h('div', { class: 'row gap-1' }, chats.add(), button({ label: t('mailbox.new'), icon: 'plus', variant: 'primary', onClick: () => mailboxDialog(null, notice) })) }), chats.node, whatsApp.node, social.node);
       return;
     }
     const links = helpdeskBadges(view, rows, mine);
@@ -94,7 +100,7 @@ export async function domainView(ctx) {
         m.kind === 'user' ? button({ label: t('migration.action'), icon: 'download', variant: 'ghost', ariaLabel: t('migration.action.label', { email: m.email }), onClick: () => migrationDialog(view, m.id, () => view.goTab('migrations')) }) : null,
         button({ icon: 'edit', variant: 'ghost', ariaLabel: t('mailbox.edit.label', { email: m.email }), onClick: () => mailboxDialog(m, notice) }),
         button({ icon: 'trash', variant: 'ghost', ariaLabel: t('mailbox.delete.label', { email: m.email }), onClick: () => deleteMailbox(m, notice) })) },
-    ] }), chats.node, whatsApp.node);
+    ] }), chats.node, whatsApp.node, social.node);
     links.start();
   }
   async function refreshMailboxes(notice) {

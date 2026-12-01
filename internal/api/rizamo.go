@@ -391,7 +391,8 @@ func (s *Server) connectSocial(_ http.ResponseWriter, r *http.Request) (any, err
 	if err != nil {
 		return nil, err
 	}
-	back := s.cfg.PublicURL + "/#/domains/" + strconv.FormatInt(d.ID, 10)
+	// The marker tells the panel to reopen its connect dialog.
+	back := s.cfg.PublicURL + "/#/domains/" + strconv.FormatInt(d.ID, 10) + "?social=return"
 	link, err := c.ConnectLink(r.Context(), "facebook", profile, back)
 	if ae, ok := errors.AsType[*rizamo.APIError](err); ok && ae.Status == http.StatusNotFound {
 		// The stored profile is gone (deleted, or the key is another team's).

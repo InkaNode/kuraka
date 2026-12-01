@@ -46,15 +46,15 @@ function showError(notice, error) {
 }
 
 // readyHelpdesks lists the helpdesks a new number can use.
-async function readyHelpdesks(view) {
+export async function readyHelpdesks(view) {
   return (await api('GET', '/helpdesks')).filter(x => x.tenant_id === view.domain.tenant_id && x.status === 'ready').sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function noHelpdeskDialog() {
-  const dialog = modal({ title: t('whatsapp.connect'), body: h('p', {}, t('livechat.noHelpdesk')), actions: [button({ label: t('close'), onClick: () => dialog.close() })] });
+export function noHelpdeskDialog(title = t('whatsapp.connect')) {
+  const dialog = modal({ title, body: h('p', {}, t('livechat.noHelpdesk')), actions: [button({ label: t('close'), onClick: () => dialog.close() })] });
 }
 
-const helpdeskSelect = helpdesks => helpdesks.length > 1 ? select({ required: true, options: helpdesks.map(x => ({ value: String(x.id), label: x.name })) }) : null;
+export const helpdeskSelect = helpdesks => helpdesks.length > 1 ? select({ required: true, options: helpdesks.map(x => ({ value: String(x.id), label: x.name })) }) : null;
 
 // connectDialog creates a QR channel, then shows its code.
 async function connectDialog(view, notice, onDone) {

@@ -202,7 +202,7 @@ func TestRizamoSocial(t *testing.T) {
 	got := object(t, ca.do("POST", base+"/connect", map[string]string{"network": "instagram"}, 200))
 	ca.do("POST", base+"/connect", map[string]string{"network": "facebook"}, 200)
 	if got["url"] != "https://app.rizamo.test/link/prof_1" || len(rz.profiles) != 2 || !strings.HasPrefix(rz.profiles[1].Name, "A (") ||
-		rz.network != "facebook" || rz.redirect != fmt.Sprintf("http://kuraka.test/#/domains/%d", da) {
+		rz.network != "facebook" || rz.redirect != fmt.Sprintf("http://kuraka.test/#/domains/%d?social=return", da) {
 		t.Fatalf("connect: %v %v %q %q", got, rz.profiles, rz.network, rz.redirect)
 	}
 	rz.accounts = append(rz.accounts,
