@@ -73,7 +73,24 @@ Each domain's page has a **WhatsApp** section (code in `web/static/assets/views/
 
 In the panel, **Connect WhatsApp** asks for a name (and the helpdesk when there is more than one) and shows the QR code with the steps to scan it. The image is the `qr_image` field of the pairing response, a PNG data URI made by Kuraka (`rsc.io/qr`). The dialog reads `pairing` about every 2 seconds until the number connects or the dialog closes, and offers **Generate another code** when pairing ends or fails. Each QR number has **Disconnect** (the inbox and history stay) while it is not disconnected, **Reconnect** once it is, **Show QR code** while it waits for a scan, and delete (removes the inbox too).
 
-Storage: table `meta_channels` (migration 0009, kept under that name; only `channel = 'whatsapp'` rows are listed). Its `external_id` column (migration 0010) is no longer used. Only WhatsApp is supported, with no one-click Meta login. Old `settings` keys `meta.*` and `meta_channels` rows of other kinds, if any, are ignored and left in place.
+Storage: table `meta_channels` (migration 0009, kept under that name; only `channel = 'whatsapp'` rows are listed). Its `external_id` column (migration 0010) is no longer used. This table holds WhatsApp only, with no one-click Meta login; Instagram and Messenger are below. Old `settings` keys `meta.*` and `meta_channels` rows of other kinds, if any, are ignored and left in place.
+
+## Instagram and Facebook Messenger (Rizamo)
+
+Direct messages go through [Rizamo](https://docs.rizamo.com), which Meta has already approved: clients connect their accounts with a Rizamo link and need no Meta Business Verification. The panel screens come later; the API is in [architecture.md](architecture.md#instagram-and-messenger-through-rizamo).
+
+**Set up (superadmin, once):**
+1. In the Rizamo web app, under **Developers**, create an API key (`rz_live_...`) for the whole team (not limited to profiles, because Kuraka creates one per client). It needs to read and reply to the inbox (including `inbox:read`), read and connect accounts, create profiles and manage webhooks.
+2. Save it with `PUT /api/v1/rizamo` `{"api_key": "rz_live_..."}`. Kuraka tests it, stores it encrypted (it is never returned) and registers one webhook at `<KURAKA_PUBLIC_URL>/hooks/rizamo` for `message.received` of every profile, keeping its secret encrypted. `KURAKA_PUBLIC_URL` must be a public `https` address, as Rizamo sends nowhere else.
+3. Check `webhook.registered` in the answer. `POST /api/v1/rizamo/webhook` registers it again, also after changing `KURAKA_PUBLIC_URL` (then delete the old one in Rizamo).
+
+Update `deploy/Caddyfile` and reload Caddy (`/meta` is blocked on the panel host; `/hooks/rizamo` passes through).
+
+**Existing Libredesk bundles** need the Libredesk image with this release's patches (**System > Updates**) and one line under `environment:` of `app`; see [install.md](install.md#instagram-and-messenger). New bundles have it.
+
+**Connecting an account:** each tenant gets its own Rizamo profile the first time it connects. `POST /api/v1/domains/{id}/social/connect` returns a link (valid 30 minutes) where the client signs in with Facebook; it brings Pages and the Instagram professional accounts linked to them. An Instagram account must be linked to a Facebook Page: with Instagram's own login Rizamo cannot message. Then `POST /api/v1/domains/{id}/social` creates the inbox in a helpdesk of the same tenant. A superadmin can also link accounts of any profile, such as those already in **Default**. Rizamo bills accounts (the first 2 are free); one that is not `active` cannot send.
+
+**Limits:** replies are text only, up to 2000 characters (Libredesk splits Instagram replies at 1000), and only within 24 hours of the person's last message. Incoming attachments show as a notice. Replies typed in Instagram or Facebook do not appear in Libredesk. Messages received before the account was linked are not imported. Rizamo allows 600 calls a minute, 120 of them writes, per team. Unlinking deletes the inbox but leaves the account connected in Rizamo; remove it in the Rizamo web app.
 
 ## Migration tool (Phase 5)
 

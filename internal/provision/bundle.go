@@ -34,6 +34,11 @@ func LibredeskTag() string {
 // /wa (wabridge.Prefix) on the private mail network.
 const WhatsAppAPIURL = "http://kuraka:8080/wa"
 
+// MetaAPIURL is LIBREDESK_META__API_URL, read by Kuraka's Libredesk patch for
+// Messenger and Instagram inboxes: Libredesk appends /{version}/... to it, so
+// Kuraka serves that Graph API stand-in under /meta and relays replies to Rizamo.
+const MetaAPIURL = "http://kuraka:8080/meta"
+
 type Options struct {
 	MailNetwork    string
 	SystemPassword string
@@ -114,6 +119,8 @@ services:
       # Kuraka's Graph API stand-in: WhatsApp numbers paired by QR code are
       # answered there and official ones are passed on to Meta.
       LIBREDESK_WHATSAPP__API_URL: %s
+      # Messenger and Instagram: Kuraka relays their replies through Rizamo.
+      LIBREDESK_META__API_URL: %s
     networks: [default, mail]
     depends_on:
       db:
@@ -153,7 +160,7 @@ volumes:
     labels:
       kuraka.bundle: %s
   redis-data:
-`, name, LibredeskTag(), name, WhatsAppAPIURL, opts.MailNetwork, bundleID)
+`, name, LibredeskTag(), name, WhatsAppAPIURL, MetaAPIURL, opts.MailNetwork, bundleID)
 	config := fmt.Sprintf(`[app]
 env = "prod"
 log_level = "info"

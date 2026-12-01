@@ -25,6 +25,7 @@ import (
 	"github.com/InkaNode/kuraka/internal/dnsplan"
 	"github.com/InkaNode/kuraka/internal/libredesk"
 	"github.com/InkaNode/kuraka/internal/releases"
+	"github.com/InkaNode/kuraka/internal/rizamo"
 	"github.com/InkaNode/kuraka/internal/stalwart"
 	"github.com/InkaNode/kuraka/internal/store"
 	"github.com/InkaNode/kuraka/internal/version"
@@ -80,6 +81,10 @@ type Server struct {
 	releases    *releases.Client
 	updates     updateState
 	wa          *wabridge.Bridge // nil: WhatsApp by QR code is off
+	rizamoURL   string
+	rizamoMu    sync.Mutex    // serializes the Rizamo key, webhook and profiles
+	rizamoWake  chan struct{} // a webhook delivery waits to be forwarded
+	deskHooks   *http.Client  // posts webhooks to helpdesks
 }
 
 func New(cfg config.Config, st *store.Store, sw Stalwart, log *slog.Logger) (*Server, error) {
@@ -100,6 +105,8 @@ func New(cfg config.Config, st *store.Store, sw Stalwart, log *slog.Logger) (*Se
 	s.newHelpdesk = func(url, key, secret string) HelpdeskAPI { return libredesk.New(url, key, secret) }
 	s.resolver = dnsplan.NewResolver(cfg.DNSResolver)
 	s.releases = &releases.Client{}
+	s.rizamoURL, s.rizamoWake = rizamo.BaseURL, make(chan struct{}, 1)
+	s.deskHooks = &http.Client{Timeout: 20 * time.Second}
 	if n == 0 {
 		s.setupToken, err = auth.NewToken()
 	}
@@ -185,6 +192,7 @@ func (s *Server) Handler() http.Handler {
 	s.integrationRoutes(route)
 	s.liveChatRoutes(route)
 	s.whatsAppRoutes(route)
+	s.rizamoRoutes(route)
 	s.updateRoutes(route)
 	s.brandingRoutes(route)
 	s.securityRoutes(route)
@@ -201,6 +209,10 @@ func (s *Server) Handler() http.Handler {
 		}
 		s.wa.ServeHTTP(w, r)
 	})
+	// Rizamo's webhooks (public, signed) and Libredesk's Messenger and Instagram
+	// calls (token-authenticated, private network only like /wa).
+	mux.HandleFunc("POST "+rizamoHookPath, s.rizamoWebhook)
+	mux.HandleFunc(metaPrefix+"/", s.metaStandIn)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/_kuraka/") ||
 			(r.Method != http.MethodGet && r.Method != http.MethodHead) {
@@ -218,6 +230,11 @@ func (s *Server) Handler() http.Handler {
 		if strings.HasPrefix(r.URL.Path, wabridge.Prefix+"/") {
 			// Not a browser route: no cookies, so no CSRF check, and media uploads are large.
 			r.Body = http.MaxBytesReader(w, r.Body, 101<<20)
+			mux.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == rizamoHookPath || strings.HasPrefix(r.URL.Path, metaPrefix+"/") {
+			// Not browser routes either; each checks its own credentials and body size.
 			mux.ServeHTTP(w, r)
 			return
 		}

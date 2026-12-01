@@ -100,7 +100,15 @@ func run() error {
 	metricsDone := jobs.StartMetrics(ctx, st, sw, cfg, log)
 	updatesDone := app.StartUpdateChecks(ctx)
 	activationDone := app.StartHelpdeskActivation(ctx)
-	defer func() { stop(); runner.Wait(); <-metricsDone; <-updatesDone; <-activationDone }()
+	rizamoDone := app.StartRizamoDelivery(ctx)
+	defer func() {
+		stop()
+		runner.Wait()
+		<-metricsDone
+		<-updatesDone
+		<-activationDone
+		<-rizamoDone
+	}()
 	purgeDone := make(chan struct{})
 	go func() {
 		defer close(purgeDone)

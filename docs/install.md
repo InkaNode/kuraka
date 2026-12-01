@@ -145,6 +145,18 @@ docker compose up -d
 
 Official numbers keep working without the line, but pairing by QR code needs it. Caddy answers 404 for `/wa` on the panel host, and Kuraka also refuses `/wa` requests that carry proxy headers or lack the channel's token, so the stand-in is not reachable from the internet. After updating `deploy/Caddyfile`, run `docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile`. Kuraka keeps the WhatsApp sessions in `whatsapp.db` next to its database (volume `kuraka_kuraka_data`, see Backups).
 
+### Instagram and Messenger
+
+Bundles also set `LIBREDESK_META__API_URL: http://kuraka:8080/meta`, so the replies of Messenger and Instagram inboxes go to Kuraka, which relays them through Rizamo (see [integrations.md](integrations.md#instagram-and-facebook-messenger-rizamo)). A bundle downloaded before this release needs the Libredesk image with this release's patches (**System > Updates**) and the line under `environment:` of `app`:
+
+```sh
+cd /opt/libredesk-<tenant>
+nano docker-compose.yml   # under app > environment: LIBREDESK_META__API_URL: http://kuraka:8080/meta
+docker compose up -d
+```
+
+Without the line Libredesk would call Meta with Kuraka's tokens, so replies fail. Caddy answers 404 for `/meta` on the panel host (reload Caddy after updating `deploy/Caddyfile`), and Kuraka refuses `/meta` requests with proxy headers or without an inbox's token. Rizamo's webhooks reach `https://<panel>/hooks/rizamo`.
+
 ## Security notes
 
 - Rotate `STALWART_ADMIN` after setup and remove `STALWART_RECOVERY_ADMIN`; keep them out of shell history and tickets.
