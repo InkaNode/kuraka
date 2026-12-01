@@ -1,0 +1,276 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kuraka <kuraka@localhost>
+Date: Tue, 1 Dec 2026 13:42:15 -0500
+Subject: [PATCH] feat(tags): colour fills the whole tag chip in soft shades
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Kuraka-Severity: normal
+Kuraka-Missing-En: Tag colours only show as a small dot next to the name.
+Kuraka-Missing-Es: El color de la etiqueta solo se ve como un punto pequeño junto al nombre.
+Kuraka-Adds-En: The tag colour fills the whole chip in a soft shade, with text that contrasts with it in light and dark mode.
+Kuraka-Adds-Es: El color de la etiqueta llena toda la etiqueta con un tono suave y un texto que contrasta, en modo claro y oscuro.
+---
+ .../components/combobox/SelectTagCombobox.vue | 18 ++-------
+ .../main/src/features/admin/tags/TagsForm.vue |  6 ++-
+ .../features/admin/tags/dataTableColumns.js   | 20 +++++-----
+ .../components/ui/select/SelectTag.vue        | 26 +++++++++++--
+ frontend/shared-ui/lib/tagColors.js           | 30 +++++++++++++++
+ frontend/shared-ui/lib/tagColors.test.js      | 37 +++++++++++++++++++
+ 6 files changed, 108 insertions(+), 29 deletions(-)
+ create mode 100644 frontend/shared-ui/lib/tagColors.js
+ create mode 100644 frontend/shared-ui/lib/tagColors.test.js
+
+diff --git a/frontend/apps/main/src/components/combobox/SelectTagCombobox.vue b/frontend/apps/main/src/components/combobox/SelectTagCombobox.vue
+index 3e302090..702a0d24 100644
+--- a/frontend/apps/main/src/components/combobox/SelectTagCombobox.vue
++++ b/frontend/apps/main/src/components/combobox/SelectTagCombobox.vue
+@@ -26,7 +26,7 @@
+ </template>
+ 
+ <script setup>
+-import { computed, h, onMounted, watch } from 'vue'
++import { computed, onMounted, watch } from 'vue'
+ import { useI18n } from 'vue-i18n'
+ import { useTagStore } from '@/stores/tag'
+ import SelectComboBox from '@/components/combobox/SelectCombobox.vue'
+@@ -60,28 +60,16 @@ const tagStore = useTagStore()
+ 
+ const placeholderText = computed(() => props.placeholder || t('placeholders.selectTags'))
+ 
+-// Cached per color so chips keep the same component across renders.
+-const colorDots = {}
+-const withColorDot = (item) => ({
+-  ...item,
+-  icon: item.color
+-    ? (colorDots[item.color] ||= () =>
+-        h('span', { class: 'flex items-center justify-center' }, [
+-          h('span', { class: 'size-2.5 rounded-full', style: { backgroundColor: item.color } })
+-        ]))
+-    : undefined
+-})
+-
+ const items = computed(() =>
+   props.valueField === 'id'
+     ? tagStore.tagOptions
+-    : tagStore.tags.map((tag) => withColorDot({ label: tag.name, value: tag.name, color: tag.color }))
++    : tagStore.tags.map((tag) => ({ label: tag.name, value: tag.name, color: tag.color }))
+ )
+ 
+ const searchTags = async (query) =>
+   props.valueField === 'id'
+     ? tagStore.searchTagOptions(query)
+-    : (await tagStore.searchTagNames(query)).map(withColorDot)
++    : await tagStore.searchTagNames(query)
+ 
+ onMounted(tagStore.fetchTags)
+ 
+diff --git a/frontend/apps/main/src/features/admin/tags/TagsForm.vue b/frontend/apps/main/src/features/admin/tags/TagsForm.vue
+index 19c1071e..847b71f3 100644
+--- a/frontend/apps/main/src/features/admin/tags/TagsForm.vue
++++ b/frontend/apps/main/src/features/admin/tags/TagsForm.vue
+@@ -26,11 +26,12 @@
+                         />
+                         <span
+                             class="flex size-6 items-center justify-center rounded-full border ring-offset-background peer-checked:ring-2 peer-checked:ring-foreground peer-checked:ring-offset-2 peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2"
+-                            :style="color.value ? { backgroundColor: color.value } : undefined"
++                            :class="color.value && TAG_COLOR_CLASS"
++                            :style="tagColorStyle(color.value)"
+                             aria-hidden="true"
+                         >
+                             <Ban v-if="!color.value" class="size-4 text-muted-foreground" />
+-                            <Check v-else-if="value === color.value" class="size-3.5 text-white" />
++                            <Check v-else-if="value === color.value" class="size-3.5" />
+                         </span>
+                     </label>
+                 </div>
+@@ -53,6 +54,7 @@ import {
+     FormMessage
+ } from '@shared-ui/components/ui/form'
+ import { Input } from '@shared-ui/components/ui/input'
++import { TAG_COLOR_CLASS, tagColorStyle } from '@shared-ui/lib/tagColors'
+ 
+ const TAG_COLORS = [
+     { value: '', label: 'tag.colors.none' },
+diff --git a/frontend/apps/main/src/features/admin/tags/dataTableColumns.js b/frontend/apps/main/src/features/admin/tags/dataTableColumns.js
+index 9c060130..00182ee7 100644
+--- a/frontend/apps/main/src/features/admin/tags/dataTableColumns.js
++++ b/frontend/apps/main/src/features/admin/tags/dataTableColumns.js
+@@ -1,5 +1,6 @@
+ import { h } from 'vue'
+ import dropdown from './dataTableDropdown.vue'
++import { TAG_COLOR_CLASS, tagColorStyle } from '@shared-ui/lib/tagColors'
+ import TableDate from '@main/components/table/TableDate.vue'
+ 
+ export const createColumns = (t, { onEdit } = {}) => [
+@@ -10,15 +11,16 @@ export const createColumns = (t, { onEdit } = {}) => [
+     },
+     cell: function ({ row }) {
+       const color = row.original.color
+-      return h('div', color ? { class: 'flex items-center gap-2' } : null, [
+-        color && h('span', { class: 'size-2.5 shrink-0 rounded-full', style: { backgroundColor: color }, 'aria-hidden': 'true' }),
+-        onEdit
+-          ? h('span', {
+-              class: 'text-foreground font-medium hover:underline cursor-pointer',
+-              onClick: () => onEdit(row.original)
+-            }, row.getValue('name'))
+-          : row.getValue('name')
+-      ])
++      const name = onEdit
++        ? h('span', {
++            class: `${tagColorStyle(color) ? '' : 'text-foreground '}font-medium hover:underline cursor-pointer`,
++            onClick: () => onEdit(row.original)
++          }, row.getValue('name'))
++        : row.getValue('name')
++      // Kuraka: the colour fills the whole chip
++      return tagColorStyle(color)
++        ? h('span', { class: `inline-block rounded px-2 py-0.5 ${TAG_COLOR_CLASS}`, style: tagColorStyle(color) }, [name])
++        : h('div', null, [name])
+     }
+   },
+   {
+diff --git a/frontend/shared-ui/components/ui/select/SelectTag.vue b/frontend/shared-ui/components/ui/select/SelectTag.vue
+index 9f500432..38488adc 100644
+--- a/frontend/shared-ui/components/ui/select/SelectTag.vue
++++ b/frontend/shared-ui/components/ui/select/SelectTag.vue
+@@ -11,7 +11,8 @@
+       :key="tagValue"
+       :value="tagValue"
+       class="min-w-0"
+-      :class="compact ? 'max-w-[calc(100%-4rem)]' : ''"
++      :class="[compact ? 'max-w-[calc(100%-4rem)]' : '', getColor(tagValue) && TAG_COLOR_CLASS]"
++      :style="tagColorStyle(getColor(tagValue))"
+     >
+       <component :is="getIcon(tagValue)" v-if="getIcon(tagValue)" class="ml-2 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+       <TagsInputItemText
+@@ -55,7 +56,15 @@
+                 @select="handleSelect"
+               >
+                 <component :is="item.icon" v-if="item.icon" class="mr-2 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+-                {{ item.label }}
++                <!-- Kuraka: coloured tags show their label as a chip -->
++                <span
++                  v-if="tagColorStyle(item.color)"
++                  class="rounded px-2 py-0.5"
++                  :class="TAG_COLOR_CLASS"
++                  :style="tagColorStyle(item.color)"
++                  >{{ item.label }}</span
++                >
++                <template v-else>{{ item.label }}</template>
+               </CommandItem>
+             </CommandGroup>
+           </CommandList>
+@@ -111,7 +120,15 @@
+                 @select="handleSelect"
+               >
+                 <component :is="item.icon" v-if="item.icon" class="mr-2 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+-                {{ item.label }}
++                <!-- Kuraka: coloured tags show their label as a chip -->
++                <span
++                  v-if="tagColorStyle(item.color)"
++                  class="rounded px-2 py-0.5"
++                  :class="TAG_COLOR_CLASS"
++                  :style="tagColorStyle(item.color)"
++                  >{{ item.label }}</span
++                >
++                <template v-else>{{ item.label }}</template>
+               </CommandItem>
+             </CommandGroup>
+           </CommandList>
+@@ -154,6 +171,7 @@ import { Button } from '@shared-ui/components/ui/button'
+ import { Popover, PopoverContent, PopoverTrigger } from '@shared-ui/components/ui/popover'
+ import Spinner from '@shared-ui/components/ui/spinner/Spinner.vue'
+ import { useRemoteSearch } from '@shared-ui/composables/useRemoteSearch'
++import { TAG_COLOR_CLASS, tagColorStyle } from '@shared-ui/lib/tagColors'
+ 
+ const RENDER_CAP = 200
+ const SEARCH_DEBOUNCE_MS = 250
+@@ -255,6 +273,8 @@ const getLabel = (value) => {
+ 
+ const getIcon = (value) => displayedItems.value.find((item) => item.value === value)?.icon
+ 
++const getColor = (value) => displayedItems.value.find((item) => item.value === value)?.color
++
+ const focusAfterRemove = () => {
+   if (!props.compact) return
+   nextTick(() => {
+diff --git a/frontend/shared-ui/lib/tagColors.js b/frontend/shared-ui/lib/tagColors.js
+new file mode 100644
+index 00000000..6be55b4b
+--- /dev/null
++++ b/frontend/shared-ui/lib/tagColors.js
+@@ -0,0 +1,30 @@
++// Kuraka: tags store one of nine hex keys (unchanged in the database); the chip shows a soft shade of
++// that hue with dark text (light theme) or a muted dark tint with light text (dark theme).
++// Every pair is at least WCAG AA 4.5:1 (see tagColors.test.js).
++const TAG_PALETTE = {
++  '#ef4444': { bg: '#fecaca', fg: '#7f1d1d', darkBg: '#7f1d1d', darkFg: '#fecaca' },
++  '#f97316': { bg: '#fed7aa', fg: '#7c2d12', darkBg: '#7c2d12', darkFg: '#fed7aa' },
++  '#eab308': { bg: '#fef08a', fg: '#713f12', darkBg: '#713f12', darkFg: '#fef08a' },
++  '#22c55e': { bg: '#bbf7d0', fg: '#14532d', darkBg: '#14532d', darkFg: '#bbf7d0' },
++  '#14b8a6': { bg: '#99f6e4', fg: '#134e4a', darkBg: '#134e4a', darkFg: '#99f6e4' },
++  '#3b82f6': { bg: '#bfdbfe', fg: '#1e3a8a', darkBg: '#1e3a8a', darkFg: '#bfdbfe' },
++  '#8b5cf6': { bg: '#ddd6fe', fg: '#4c1d95', darkBg: '#4c1d95', darkFg: '#ddd6fe' },
++  '#ec4899': { bg: '#fbcfe8', fg: '#831843', darkBg: '#831843', darkFg: '#fbcfe8' }
++}
++
++// Classes read the CSS variables set by tagColorStyle; add both to the chip.
++export const TAG_COLOR_CLASS =
++  'bg-[var(--tag-bg)] text-[var(--tag-fg)] dark:bg-[var(--tag-bg-dark)] dark:text-[var(--tag-fg-dark)]'
++
++// Returns undefined for no colour (or an unknown one) so the chip keeps its default look.
++export const tagColorStyle = (color) => {
++  const p = TAG_PALETTE[color?.toLowerCase()]
++  return p && {
++    '--tag-bg': p.bg,
++    '--tag-fg': p.fg,
++    '--tag-bg-dark': p.darkBg,
++    '--tag-fg-dark': p.darkFg
++  }
++}
++
++export { TAG_PALETTE }
+diff --git a/frontend/shared-ui/lib/tagColors.test.js b/frontend/shared-ui/lib/tagColors.test.js
+new file mode 100644
+index 00000000..a8b459e3
+--- /dev/null
++++ b/frontend/shared-ui/lib/tagColors.test.js
+@@ -0,0 +1,37 @@
++import { describe, it, expect } from 'vitest'
++import { TAG_PALETTE, tagColorStyle } from './tagColors'
++
++const lum = (hex) => {
++  const [r, g, b] = [1, 3, 5].map((i) => {
++    const c = parseInt(hex.slice(i, i + 2), 16) / 255
++    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
++  })
++  return 0.2126 * r + 0.7152 * g + 0.0722 * b
++}
++const contrast = (a, b) => {
++  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x)
++  return (hi + 0.05) / (lo + 0.05)
++}
++
++describe('tag colours', () => {
++  it('keeps the nine stored keys', () => {
++    expect(Object.keys(TAG_PALETTE)).toEqual([
++      '#ef4444', '#f97316', '#eab308', '#22c55e', '#14b8a6', '#3b82f6', '#8b5cf6', '#ec4899'
++    ])
++  })
++
++  it.each(Object.entries(TAG_PALETTE))('%s meets WCAG AA in both themes', (_, p) => {
++    expect(contrast(p.bg, p.fg)).toBeGreaterThanOrEqual(4.5)
++    expect(contrast(p.darkBg, p.darkFg)).toBeGreaterThanOrEqual(4.5)
++  })
++
++  it('returns no style without a known colour', () => {
++    expect(tagColorStyle('')).toBeUndefined()
++    expect(tagColorStyle(undefined)).toBeUndefined()
++    expect(tagColorStyle('#123456')).toBeUndefined()
++  })
++
++  it('maps a key to css variables', () => {
++    expect(tagColorStyle('#EF4444')['--tag-bg']).toBe('#fecaca')
++  })
++})
