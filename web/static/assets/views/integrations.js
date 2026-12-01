@@ -280,9 +280,20 @@ export async function integrationsView(ctx) {
       const digits = (value, required = false) => textInput({ class: 'mono', required, inputmode: 'numeric', pattern: '[0-9]+', maxlength: 32, autocomplete: 'off', spellcheck: 'false', value });
       const inputs = {
         app_id: digits(app.app_id, true),
-        app_secret: h('input', { type: 'password', class: 'mono', required: !app.configured, maxlength: 2048, autocomplete: 'off', spellcheck: 'false' }),
+        // A saved secret is never returned by the API: the locked box only shows a fixed mask and submits empty.
+        app_secret: h('input', { type: 'password', class: 'mono', required: !app.configured, disabled: app.configured, placeholder: app.configured ? '••••••••••••' : null, maxlength: 2048, autocomplete: 'off', spellcheck: 'false' }),
         pages_config_id: digits(app.pages_config_id), whatsapp_config_id: digits(app.whatsapp_config_id),
       };
+      const secretField = field({ label: t('integrations.metaSecret'), input: inputs.app_secret, help: t(app.configured ? 'integrations.metaSecretLocked' : 'integrations.metaSecretHelp') });
+      if (app.configured) {
+        const unlock = h('div', { class: 'row' }, button({ label: t('integrations.metaSecretChange'), onClick: () => {
+          const input = inputs.app_secret;
+          input.disabled = false; input.required = true; input.value = ''; input.removeAttribute('placeholder');
+          secretField.querySelector('.help').textContent = t('integrations.metaSecretHelp');
+          unlock.remove(); input.focus();
+        } }));
+        secretField.append(unlock);
+      }
       const submit = button({ label: t('save'), variant: 'primary', type: 'submit' });
       let busy = false;
       const form = h('form', { class: 'stack gap-2', onsubmit: async event => {
@@ -299,7 +310,7 @@ export async function integrationsView(ctx) {
         } finally { busy = false; submit.disabled = false; form.removeAttribute('aria-busy'); }
       } },
       field({ label: t('integrations.metaAppId'), input: inputs.app_id, help: t('integrations.metaAppIdHelp') }),
-      field({ label: t('integrations.metaSecret'), input: inputs.app_secret, help: t('integrations.metaSecretHelp') + (app.configured ? ` ${t('integrations.metaSecretKeep')}` : '') }),
+      secretField,
       field({ label: t('integrations.metaPages'), input: inputs.pages_config_id, help: t('integrations.metaPagesHelp') }),
       field({ label: t('integrations.metaWhatsApp'), input: inputs.whatsapp_config_id, help: t('integrations.metaWhatsAppHelp') }),
       submit);
