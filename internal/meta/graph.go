@@ -71,7 +71,7 @@ func (a App) LoginURL(configID, redirect, state string, whatsApp bool) string {
 	q := url.Values{"client_id": {a.ID}, "config_id": {configID}, "redirect_uri": {redirect}, "state": {state},
 		"response_type": {"code"}, "override_default_response_type": {"true"}}
 	if whatsApp {
-		q.Set("extras", `{"setup":{},"featureType":"","sessionInfoVersion":"3"}`)
+		q.Set("extras", `{"setup":{}}`)
 	}
 	return "https://www.facebook.com/" + Version + "/dialog/oauth?" + q.Encode()
 }
