@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/InkaNode/kuraka/internal/libredesk"
 	"github.com/InkaNode/kuraka/internal/store"
 	"github.com/InkaNode/kuraka/internal/wabridge"
+	"rsc.io/qr"
 )
 
 var whatsAppQRUnavailable = &apiError{status: 503, code: "whatsapp_qr_unavailable", message: "WhatsApp by QR code is not available"}
@@ -31,19 +33,32 @@ func (s *Server) qrOf(ctx context.Context, mc store.MetaChannel) (store.WAChanne
 
 // qrFields adds the QR channel's kind and pairing state to a panel channel.
 func (s *Server) qrFields(out map[string]any, wc store.WAChannel, withQR bool) {
-	status, qr, number := wabridge.StatusLoggedOut, "", ""
+	status, code, number := wabridge.StatusLoggedOut, "", ""
 	if s.wa != nil {
 		if st, err := s.wa.State(wc.ID); err == nil {
-			status, qr, number = st.Status, st.QR, st.Number
+			status, code, number = st.Status, st.QR, st.Number
 		}
 	}
 	out["kind"], out["status"] = "qr", status
 	if number != "" {
 		out["number"] = number
 	}
-	if withQR && qr != "" {
-		out["qr"] = qr
+	if withQR && code != "" {
+		out["qr"] = code
+		if image, err := qrImage(code); err == nil {
+			out["qr_image"] = image
+		}
 	}
+}
+
+// qrImage renders a pairing code as a PNG data URI, which the panel shows in an
+// <img> (the CSP allows img-src data:).
+func qrImage(code string) (string, error) {
+	c, err := qr.Encode(code, qr.L)
+	if err != nil {
+		return "", err
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(c.PNG()), nil
 }
 
 func (s *Server) createWhatsAppQR(_ http.ResponseWriter, r *http.Request) (any, error) {

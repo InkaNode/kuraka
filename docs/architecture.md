@@ -99,7 +99,7 @@ Errors: `{"error": {"code": "not_found", "message": "..."}}` with a matching HTT
 | `GET /domains/{id}/whatsapp` | session | WhatsApp channels of the domain, each with `kind` (`official` or `qr`) and `status` (`connected`; for `qr`: `pairing`, `connecting`, `connected` or `logged_out`) |
 | `POST /domains/{id}/whatsapp` | session | official Cloud API channel `{helpdesk_id, name, phone_number_id, waba_id, access_token, app_secret}` |
 | `POST /domains/{id}/whatsapp/qr` | session | `{helpdesk_id, name}`: creates the Libredesk inbox with synthetic ids and credentials and starts pairing; 201 with the channel, `status` and `qr` |
-| `GET /domains/{id}/whatsapp/{channel}/pairing` | session | QR channel: `status`, `qr` (the string to render as a QR code while `pairing`; poll about every 2 s) and `number` once paired; 404 for official channels |
+| `GET /domains/{id}/whatsapp/{channel}/pairing` | session | QR channel: `status`, `qr` (the string to render as a QR code while `pairing`) with `qr_image` (the same code as a PNG data URI; poll about every 2 s) and `number` once paired; 404 for official channels |
 | `POST /domains/{id}/whatsapp/{channel}/disconnect` | session | QR channel: logs out of WhatsApp and forgets the device; the inbox stays |
 | `POST /domains/{id}/whatsapp/{channel}/reconnect` | session | QR channel: reconnects the paired device, or starts a new pairing with a new QR |
 | `GET/PUT/DELETE /domains/{id}/whatsapp/{channel}` | session | read, rename (QR channels: name only), delete (also removes the device, the row and the inbox) |
