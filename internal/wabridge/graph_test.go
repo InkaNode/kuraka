@@ -261,3 +261,24 @@ func TestMediaRoundTrip(t *testing.T) {
 		t.Fatalf("download after delete: %d", w.Code)
 	}
 }
+
+// A first message to a number the bridge never chatted with goes to its phone-number chat. Only a contact
+// WhatsApp identified by a LID is sent to by LID.
+func TestRecipientForNewNumber(t *testing.T) {
+	s := &session{lids: map[string]bool{"555": true}}
+	if got := s.recipient("593991234567"); got.String() != "593991234567@s.whatsapp.net" {
+		t.Errorf("new number: %s", got)
+	}
+	if got := s.recipient("555"); got.String() != "555@lid" {
+		t.Errorf("lid contact: %s", got)
+	}
+}
+
+// A text to an unknown number is not rejected as bad input. The numbers here are offline, so it reaches the connection check.
+func TestGraphTextToNewNumber(t *testing.T) {
+	b := testBridge(t, "https://graph.test")
+	body := `{"messaging_product":"whatsapp","to":"593991234567","type":"text","text":{"body":"Hola"}}`
+	if w := call(b, "POST", "/wa/v26.0/111/messages", "token-one", body); w.Code != 503 {
+		t.Errorf("text to new number: %d %s", w.Code, w.Body.String())
+	}
+}
