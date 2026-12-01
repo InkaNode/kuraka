@@ -187,3 +187,16 @@ func TestLibredeskTag(t *testing.T) {
 		t.Fatalf("with commit: %s", got)
 	}
 }
+
+// Libredesk appends /{version}/{id} to whatsapp.api_url, so the bundle points
+// it at Kuraka's Graph API stand-in (wabridge.Prefix) on the mail network.
+func TestBundleWhatsAppAPIURL(t *testing.T) {
+	bundle, err := Bundle("team", "desk.example.com", Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	compose := unzip(t, bundle.Zip)["docker-compose.yml"]
+	if WhatsAppAPIURL != "http://kuraka:8080/wa" || !strings.Contains(compose, "\n      LIBREDESK_WHATSAPP__API_URL: http://kuraka:8080/wa\n") {
+		t.Fatalf("api url %q, compose:\n%s", WhatsAppAPIURL, compose)
+	}
+}

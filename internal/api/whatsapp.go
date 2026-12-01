@@ -26,6 +26,7 @@ func (s *Server) whatsAppRoutes(route func(string, string, bool, bool, endpoint)
 	route("GET /api/v1/domains/{id}/whatsapp/{channel}", "whatsapp.get", false, false, s.whatsAppChannel)
 	route("PUT /api/v1/domains/{id}/whatsapp/{channel}", "whatsapp.update", false, false, s.updateWhatsAppChannel)
 	route("DELETE /api/v1/domains/{id}/whatsapp/{channel}", "whatsapp.delete", false, false, s.deleteWhatsAppChannel)
+	s.whatsAppQRRoutes(route)
 }
 
 func metaID(v string) bool {
@@ -69,7 +70,8 @@ func whatsAppFailure(message string, err error) error {
 }
 
 func whatsAppJSON(mc store.MetaChannel) map[string]any {
-	return map[string]any{"id": mc.ID, "channel": mc.Channel, "helpdesk_id": mc.HelpdeskID, "name": mc.Name, "created_at": mc.CreatedAt}
+	return map[string]any{"id": mc.ID, "channel": mc.Channel, "helpdesk_id": mc.HelpdeskID, "name": mc.Name, "created_at": mc.CreatedAt,
+		"kind": "official", "status": "connected"}
 }
 
 // whatsAppDetail adds the settings and what Meta's webhook setup needs.
@@ -109,11 +111,24 @@ func (s *Server) whatsAppChannels(_ http.ResponseWriter, r *http.Request) (any, 
 		return nil, err
 	}
 	list, err := s.st.ListMetaChannels(r.Context(), d.ID)
+	if err != nil {
+		return nil, err
+	}
+	qr, err := s.st.ListWAChannels(r.Context(), d.ID)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]any, 0, len(list))
 	for _, mc := range list {
-		out = append(out, whatsAppJSON(mc))
+		item := whatsAppJSON(mc)
+		for _, wc := range qr {
+			if wc.MetaChannelID == mc.ID {
+				s.qrFields(item, wc, false)
+			}
+		}
+		out = append(out, item)
 	}
-	return out, err
+	return out, nil
 }
 
 func (s *Server) createWhatsAppChannel(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -176,7 +191,12 @@ func (s *Server) whatsAppChannel(_ http.ResponseWriter, r *http.Request) (any, e
 	if err != nil {
 		return nil, helpdeskFailure("Helpdesk URL is not available", err)
 	}
-	return whatsAppDetail(mc, w, root), nil
+	out := whatsAppDetail(mc, w, root)
+	if wc, ok := s.qrOf(r.Context(), mc); ok {
+		delete(out, "webhook") // Meta's webhook setup does not apply
+		s.qrFields(out, wc, true)
+	}
+	return out, nil
 }
 
 func (s *Server) updateWhatsAppChannel(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -187,6 +207,10 @@ func (s *Server) updateWhatsAppChannel(_ http.ResponseWriter, r *http.Request) (
 	var in libredesk.WhatsApp
 	if err := decode(r, &in); err != nil {
 		return nil, err
+	}
+	wc, isQR := s.qrOf(r.Context(), mc)
+	if isQR { // only the name can change; the ids and credentials are the bridge's
+		in.PhoneNumberID, in.WABAID, in.AccessToken, in.AppSecret = wc.PhoneNumberID, wc.WABAID, "", ""
 	}
 	if err := cleanWhatsApp(&in, false); err != nil {
 		return nil, err
@@ -202,7 +226,12 @@ func (s *Server) updateWhatsAppChannel(_ http.ResponseWriter, r *http.Request) (
 	if err := s.st.UpdateMetaChannel(r.Context(), mc.ID, mc.Name); err != nil {
 		return nil, err
 	}
-	return whatsAppDetail(mc, in, root), nil
+	out := whatsAppDetail(mc, in, root)
+	if isQR {
+		delete(out, "webhook")
+		s.qrFields(out, wc, true)
+	}
+	return out, nil
 }
 
 // deleteWhatsAppChannel also forgets a channel already deleted in the helpdesk.
@@ -213,6 +242,11 @@ func (s *Server) deleteWhatsAppChannel(_ http.ResponseWriter, r *http.Request) (
 	}
 	if err := client.DeleteInbox(r.Context(), mc.InboxID); err != nil && !errors.Is(err, libredesk.ErrNotFound) {
 		return nil, helpdeskFailure("WhatsApp channel deletion failed", err)
+	}
+	if wc, ok := s.qrOf(r.Context(), mc); ok && s.wa != nil {
+		if err := s.wa.Remove(r.Context(), wc.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
 	}
 	return reply{204, nil}, s.st.DeleteMetaChannel(r.Context(), mc.ID)
 }

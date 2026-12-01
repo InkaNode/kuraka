@@ -37,6 +37,10 @@
 # Kuraka panel.
 {$PANEL_HOST} {
 	import security_headers
+	# The WhatsApp Graph API stand-in is for Libredesk on the private network
+	# only (it also refuses proxied requests and needs the channel's token).
+	@whatsapp_bridge path_regexp (?i)^/+wa(/|$)
+	respond @whatsapp_bridge 404
 	reverse_proxy kuraka:8080 {
 		# Replace any client-supplied chain: Kuraka rate-limits by this address.
 		header_up X-Forwarded-For {remote_host}

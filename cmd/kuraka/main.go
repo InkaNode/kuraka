@@ -26,6 +26,7 @@ import (
 	"github.com/InkaNode/kuraka/internal/stalwart"
 	"github.com/InkaNode/kuraka/internal/store"
 	"github.com/InkaNode/kuraka/internal/version"
+	"github.com/InkaNode/kuraka/internal/wabridge"
 	"github.com/InkaNode/kuraka/web"
 )
 
@@ -85,6 +86,15 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	wa, err := wabridge.Open(wabridge.DBPath(cfg.DBPath), st, box, log)
+	if err != nil {
+		return err
+	}
+	defer wa.Close()
+	if err := wa.Start(ctx); err != nil {
+		return err
+	}
+	app.WithWhatsApp(wa)
 	runner := jobs.New(st, sw, box, cfg, log)
 	runner.Start(ctx)
 	metricsDone := jobs.StartMetrics(ctx, st, sw, cfg, log)

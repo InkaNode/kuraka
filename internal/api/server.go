@@ -28,6 +28,7 @@ import (
 	"github.com/InkaNode/kuraka/internal/stalwart"
 	"github.com/InkaNode/kuraka/internal/store"
 	"github.com/InkaNode/kuraka/internal/version"
+	"github.com/InkaNode/kuraka/internal/wabridge"
 )
 
 // Stalwart is the complete upstream capability set used by this API.
@@ -78,6 +79,7 @@ type Server struct {
 	resolver    dnsplan.Resolver
 	releases    *releases.Client
 	updates     updateState
+	wa          *wabridge.Bridge // nil: WhatsApp by QR code is off
 }
 
 func New(cfg config.Config, st *store.Store, sw Stalwart, log *slog.Logger) (*Server, error) {
@@ -103,6 +105,10 @@ func New(cfg config.Config, st *store.Store, sw Stalwart, log *slog.Logger) (*Se
 	}
 	return s, err
 }
+
+// WithWhatsApp turns on WhatsApp by QR code: the panel routes manage its
+// channels and Libredesk reaches the bridge's Graph API stand-in under /wa.
+func (s *Server) WithWhatsApp(b *wabridge.Bridge) { s.wa = b }
 
 func (s *Server) SetupToken() string {
 	s.adminMu.Lock()
@@ -186,6 +192,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /branding/assets/{id}", s.brandingAsset)
 	mux.HandleFunc("GET /_kuraka/addon/{file}", s.addonFile)
 	mux.HandleFunc("POST /_kuraka/addon/{app}/report", s.addonReport)
+	// Libredesk's Graph API calls: token-authenticated by the bridge, private
+	// network only (Caddy blocks the prefix and the bridge refuses proxied calls).
+	mux.HandleFunc(wabridge.Prefix+"/", func(w http.ResponseWriter, r *http.Request) {
+		if s.wa == nil {
+			writeError(w, 404, "not_found", "Resource not found")
+			return
+		}
+		s.wa.ServeHTTP(w, r)
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/_kuraka/") ||
 			(r.Method != http.MethodGet && r.Method != http.MethodHead) {
@@ -200,6 +215,12 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Security-Policy", csp)
+		if strings.HasPrefix(r.URL.Path, wabridge.Prefix+"/") {
+			// Not a browser route: no cookies, so no CSRF check, and media uploads are large.
+			r.Body = http.MaxBytesReader(w, r.Body, 101<<20)
+			mux.ServeHTTP(w, r)
+			return
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		// Reports originate on the mail and desk hosts, carry no credentials,
 		// and validate their own bounded body. All other writes keep CSRF.
