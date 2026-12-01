@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Libredesk channel settings**: superadmins can update existing helpdesks for WhatsApp by QR code, Instagram and Facebook directly from Kuraka, even when the Libredesk image tag is already current.
 - **Instagram and Facebook Messenger through Rizamo (backend)**: a superadmin saves a Rizamo API key, each client connects its accounts with a Rizamo link (no Meta Business Verification) and each linked account becomes an Instagram or Messenger inbox in its Libredesk, with text replies. Existing bundles need `LIBREDESK_META__API_URL: http://kuraka:8080/meta` and the new Libredesk patches. See [docs/integrations.md](docs/integrations.md).
 - **Instagram and Facebook screens**: **Integrations** has a **Rizamo** card for the API key (superadmin), and each domain page has an **Instagram and Facebook** section to connect, list and unlink accounts.
 - **Live chat for websites**: on a domain's page, **Add live chat** creates a Libredesk live chat for your website, with its name, website, language, button colour and side, logo, welcome message and the websites allowed to show it. It then shows the code to paste before `</body>`, with **Copy code** and **Tell your AI**, which copies instructions for the AI assistant that edits your website. Chats are listed under the mailboxes with **Code**, **Edit** and **Delete**.
