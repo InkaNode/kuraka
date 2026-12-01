@@ -49,6 +49,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Libredesk conversation list**: a conversation leaves the list as soon as its status no longer fits it, for example when it is resolved. Before, it stayed until the page was reloaded.
 - **Live chat code**: it uses the helpdesk's public address (`https://<helpdesk>`) instead of Libredesk's Root URL, which stayed `http://localhost:9000` and websites could not load. A helpdesk without a public HTTPS address shows a warning instead of the code.
 - **Live chat websites**: a new chat allows the domain itself as well as its subdomains (`example.com` and `*.example.com`). Before, the chat did not show on `example.com`. Existing chats need `example.com` added in **Edit**.
 - **Libredesk status icons**: inside buttons the icons follow the text size.
