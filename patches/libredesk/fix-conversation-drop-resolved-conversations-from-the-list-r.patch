@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kuraka <kuraka@localhost>
+Date: Tue, 1 Dec 2026 13:42:15 -0500
+Subject: [PATCH] fix(conversation): drop resolved conversations from the list
+ right away
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Kuraka-Severity: normal
+Kuraka-Missing-En: A resolved or closed conversation can stay in the list until the page is reloaded.
+Kuraka-Missing-Es: Una conversación resuelta o cerrada puede seguir en la lista hasta recargar la página.
+Kuraka-Adds-En: Changing a conversation's status moves or removes it from the list at once.
+Kuraka-Adds-Es: Al cambiar el estado de una conversación, la lista la mueve o la quita al instante.
+---
+ .../apps/main/src/composables/useBulkActions.js   |  6 +++++-
+ frontend/apps/main/src/stores/conversation.js     |  7 ++++++-
+ .../apps/main/src/stores/conversation.test.js     | 15 +++++++++++++++
+ 3 files changed, 26 insertions(+), 2 deletions(-)
+
+diff --git a/frontend/apps/main/src/composables/useBulkActions.js b/frontend/apps/main/src/composables/useBulkActions.js
+index 91b4caf5..f9f32684 100644
+--- a/frontend/apps/main/src/composables/useBulkActions.js
++++ b/frontend/apps/main/src/composables/useBulkActions.js
+@@ -52,7 +52,11 @@ export function useBulkActions() {
+     runBulkAction((uuid) => conversationStore.updateConversationTags(uuid, TAG_ACTION.ADD, [tag]))
+ 
+   const bulkUpdateStatus = (status) =>
+-    runBulkAction((uuid) => api.updateConversationStatus(uuid, { status }))
++    runBulkAction(async (uuid) => {
++      await api.updateConversationStatus(uuid, { status })
++      // Kuraka: drop or move the row now instead of waiting for a refetch, which only merges rows.
++      conversationStore.mergeLiveUpdate(uuid, { status })
++    })
+ 
+   return { bulkLoading, runBulkAction, bulkAssign, bulkAddTag, bulkUpdateStatus }
+ }
+diff --git a/frontend/apps/main/src/stores/conversation.js b/frontend/apps/main/src/stores/conversation.js
+index 728a3ba1..7a2b0024 100644
+--- a/frontend/apps/main/src/stores/conversation.js
++++ b/frontend/apps/main/src/stores/conversation.js
+@@ -933,6 +933,8 @@ export const useConversationStore = defineStore('conversation', () => {
+     if (isCurrent()) conversation.data.status = v
+     try {
+       await api.updateConversationStatus(uuid, { status: v })
++      // Kuraka: update the list row now; the websocket update may not reach this list (or arrives late).
++      mergeLiveUpdate(uuid, { status: v })
+       notificationStore.markAssignmentAsReadForConversation(uuid)
+       fetchSidebarCounts({ force: true })
+     } catch (error) {
+@@ -946,7 +948,9 @@ export const useConversationStore = defineStore('conversation', () => {
+ 
+   async function snoozeConversation (snoozeDuration) {
+     try {
+-      await api.updateConversationStatus(conversation.data.uuid, { status: CONVERSATION_DEFAULT_STATUSES.SNOOZED, snoozed_until: snoozeDuration })
++      const uuid = conversation.data.uuid
++      await api.updateConversationStatus(uuid, { status: CONVERSATION_DEFAULT_STATUSES.SNOOZED, snoozed_until: snoozeDuration })
++      mergeLiveUpdate(uuid, { status: CONVERSATION_DEFAULT_STATUSES.SNOOZED })
+       fetchSidebarCounts({ force: true })
+     } catch (error) {
+       emitter.emit(EMITTER_EVENTS.SHOW_TOAST, {
+@@ -1432,6 +1436,7 @@ export const useConversationStore = defineStore('conversation', () => {
+     isConversationInList,
+     addPendingNotification,
+     mergeConversationUpdate,
++    mergeLiveUpdate,
+     handleConvPush,
+     mergeContactUpdate,
+     addNewConversation,
+diff --git a/frontend/apps/main/src/stores/conversation.test.js b/frontend/apps/main/src/stores/conversation.test.js
+index a06a660d..a78fbe2a 100644
+--- a/frontend/apps/main/src/stores/conversation.test.js
++++ b/frontend/apps/main/src/stores/conversation.test.js
+@@ -125,6 +125,21 @@ describe('conversation changes during navigation', () => {
+     expect(markRead).toHaveBeenCalledExactlyOnceWith('conversation-a')
+   })
+ 
++  it('drops a resolved conversation from a status-filtered list without a websocket update', async () => {
++    const store = setup()
++    store.conversations.listType = 'all'
++    store.conversations.status = 'Open'
++    store.conversations.total = 2
++    store.conversations.data = [{ uuid: 'conversation-a', status: 'Open' }, { uuid: 'conversation-b', status: 'Open' }]
++    store.conversation.data = { uuid: 'conversation-a', status: 'Open' }
++    api.updateConversationStatus.mockResolvedValueOnce({})
++
++    await store.updateStatus('conversation-a', 'Resolved')
++
++    expect(store.conversationsList.map(c => c.uuid)).toEqual(['conversation-b'])
++    expect(store.conversations.total).toBe(1)
++  })
++
+   it('keeps the next conversation unchanged when an earlier status request fails', async () => {
+     const store = setup()
+     const markRead = vi.spyOn(useNotificationStore(), 'markAssignmentAsReadForConversation')
