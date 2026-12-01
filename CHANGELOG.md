@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-01
+
+### Added
+
+- **WhatsApp free text in new conversations**: **New conversation > WhatsApp** can send a free text message (the default) or a template. Numbers paired by QR code can write to anyone; official Meta numbers only when the contact wrote in the last 24 hours, otherwise Meta rejects the message and it shows as failed.
+- **WhatsApp formatting toolbar**: WhatsApp replies and new messages have bold, italic, strikethrough, monospace, inline code, bulleted and numbered lists and quote, sent as WhatsApp formatting. WhatsApp has no underline.
+
 ## [0.4.0] - 2026-12-01
 
 ### Added
@@ -152,6 +159,7 @@ First release.
 - CI with GitHub Actions: Go and web checks plus integration tests against a real Stalwart.
 - Deployment bundle (`deploy/`) with Caddy, Stalwart and Kuraka, and an install guide.
 
+[0.4.1]: https://github.com/InkaNode/kuraka/releases/tag/v0.4.1
 [0.4.0]: https://github.com/InkaNode/kuraka/releases/tag/v0.4.0
 [0.3.2]: https://github.com/InkaNode/kuraka/releases/tag/v0.3.2
 [0.3.1]: https://github.com/InkaNode/kuraka/releases/tag/v0.3.1
