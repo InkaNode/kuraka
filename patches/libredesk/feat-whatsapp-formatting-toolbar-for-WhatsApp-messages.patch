@@ -1,0 +1,184 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kuraka <kuraka@localhost>
+Date: Tue, 1 Dec 2026 14:56:20 -0500
+Subject: [PATCH] feat(whatsapp): formatting toolbar for WhatsApp messages
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Kuraka-Severity: normal
+Kuraka-Missing-En: WhatsApp messages have no formatting toolbar, so bold, italic and lists must be typed by hand.
+Kuraka-Missing-Es: Los mensajes de WhatsApp no tienen barra de formato, así que la negrita, la cursiva y las listas hay que escribirlas a mano.
+Kuraka-Adds-En: WhatsApp replies and new messages have a toolbar with bold, italic, strikethrough, monospace, inline code, lists and quotes.
+Kuraka-Adds-Es: Las respuestas y mensajes nuevos de WhatsApp tienen una barra con negrita, cursiva, tachado, monoespaciado, código en línea, listas y citas.
+---
+ .../components/editor/ConversationEditor.vue  |  2 +
+ .../src/components/editor/EditorToolbar.vue   | 53 ++++++++++++++++++-
+ .../features/conversation/ReplyBoxContent.vue |  1 +
+ .../conversation/WhatsAppConversationForm.vue |  1 +
+ i18n/en-US.json                               |  2 +
+ i18n/es-ES.json                               |  2 +
+ 6 files changed, 59 insertions(+), 2 deletions(-)
+
+diff --git a/frontend/apps/main/src/components/editor/ConversationEditor.vue b/frontend/apps/main/src/components/editor/ConversationEditor.vue
+index a0ae2cf1..074c6b6f 100644
+--- a/frontend/apps/main/src/components/editor/ConversationEditor.vue
++++ b/frontend/apps/main/src/components/editor/ConversationEditor.vue
+@@ -13,6 +13,7 @@
+       <EditorToolbar
+         :editor="editor"
+         show-ai
++        :whatsapp="whatsapp"
+         @open-link="linkDialog?.open()"
+         @ai-generation-change="emit('aiGenerationChange', $event)"
+       />
+@@ -47,6 +48,7 @@ const props = defineProps({
+   enableConversationReferences: { type: Boolean, default: false },
+   getConversationSuggestions: { type: Function, default: null },
+   enableInlineImages: { type: Boolean, default: false },
++  whatsapp: { type: Boolean, default: false },
+   linkedModel: { type: String, default: 'messages' }
+ })
+ 
+diff --git a/frontend/apps/main/src/components/editor/EditorToolbar.vue b/frontend/apps/main/src/components/editor/EditorToolbar.vue
+index 1b5057ad..9abe9113 100644
+--- a/frontend/apps/main/src/components/editor/EditorToolbar.vue
++++ b/frontend/apps/main/src/components/editor/EditorToolbar.vue
+@@ -96,7 +96,7 @@
+       </TooltipTrigger>
+       <TooltipContent>{{ $t('editor.tooltip.strikethrough') }}</TooltipContent>
+     </Tooltip>
+-    <Tooltip>
++    <Tooltip v-if="!whatsapp">
+       <TooltipTrigger as-child>
+         <Button
+           type="button"
+@@ -141,7 +141,7 @@
+       </TooltipTrigger>
+       <TooltipContent>{{ $t('editor.tooltip.orderedList') }}</TooltipContent>
+     </Tooltip>
+-    <Tooltip>
++    <Tooltip v-if="!whatsapp">
+       <TooltipTrigger as-child>
+         <Button
+           type="button"
+@@ -156,6 +156,53 @@
+       </TooltipTrigger>
+       <TooltipContent>{{ $t('globals.terms.link') }}</TooltipContent>
+     </Tooltip>
++    <template v-if="whatsapp">
++      <Tooltip>
++        <TooltipTrigger as-child>
++          <Button
++            type="button"
++            size="sm"
++            variant="ghost"
++            :aria-label="$t('editor.tooltip.monospace')"
++            @click.prevent="editor?.chain().focus().toggleCodeBlock().run()"
++            :class="{ 'bg-secondary': editor?.isActive('codeBlock') }"
++          >
++            <Braces size="14" />
++          </Button>
++        </TooltipTrigger>
++        <TooltipContent>{{ $t('editor.tooltip.monospace') }}</TooltipContent>
++      </Tooltip>
++      <Tooltip>
++        <TooltipTrigger as-child>
++          <Button
++            type="button"
++            size="sm"
++            variant="ghost"
++            :aria-label="$t('editor.tooltip.inlineCode')"
++            @click.prevent="editor?.chain().focus().toggleCode().run()"
++            :class="{ 'bg-secondary': editor?.isActive('code') }"
++          >
++            <Code size="14" />
++          </Button>
++        </TooltipTrigger>
++        <TooltipContent>{{ $t('editor.tooltip.inlineCode') }}</TooltipContent>
++      </Tooltip>
++      <Tooltip>
++        <TooltipTrigger as-child>
++          <Button
++            type="button"
++            size="sm"
++            variant="ghost"
++            :aria-label="$t('editor.tooltip.blockquote')"
++            @click.prevent="editor?.chain().focus().toggleBlockquote().run()"
++            :class="{ 'bg-secondary': editor?.isActive('blockquote') }"
++          >
++            <Quote size="14" />
++          </Button>
++        </TooltipTrigger>
++        <TooltipContent>{{ $t('editor.tooltip.blockquote') }}</TooltipContent>
++      </Tooltip>
++    </template>
+     <template v-if="showArticleTools">
+       <DropdownMenu v-if="editor?.isActive('codeBlock')">
+         <Tooltip>
+@@ -341,6 +388,7 @@ import { ref } from 'vue'
+ import {
+   ChevronDown,
+   Bold,
++  Braces,
+   Italic,
+   Strikethrough,
+   Underline as UnderlineIcon,
+@@ -377,6 +425,7 @@ const props = defineProps({
+   editor: { type: Object, default: null },
+   showArticleTools: { type: Boolean, default: false },
+   showAi: { type: Boolean, default: false },
++  whatsapp: { type: Boolean, default: false },
+   enableInlineImages: { type: Boolean, default: false }
+ })
+ 
+diff --git a/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue b/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue
+index d6571a7a..15da5865 100644
+--- a/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue
++++ b/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue
+@@ -170,6 +170,7 @@
+         :enableMentions="messageType === 'private_note'"
+         :enableConversationReferences="messageType === 'private_note'"
+         :enableInlineImages="conversationStore.current.inbox_channel === 'email'"
++        :whatsapp="isWhatsAppReply"
+         :getSuggestions="getSuggestions"
+         :getConversationSuggestions="getConversationSuggestions"
+         @aiGenerationChange="emit('aiGenerationChange', $event)"
+diff --git a/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue b/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
+index bcef0c2b..432bc716 100644
+--- a/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
++++ b/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
+@@ -160,6 +160,7 @@
+           v-model:textContent="contentText"
+           :placeholder="t('globals.terms.typeMessage')"
+           :autoFocus="false"
++          whatsapp
+           class="w-full flex-1 overflow-y-auto min-h-40 box px-2 py-1"
+           @send="createConversation"
+         />
+diff --git a/i18n/en-US.json b/i18n/en-US.json
+index cbf3c764..316d2098 100644
+--- a/i18n/en-US.json
++++ b/i18n/en-US.json
+@@ -907,6 +907,8 @@
+   "editor.tooltip.codeBlock": "Code block",
+   "editor.tooltip.collapsible": "Collapsible section",
+   "editor.tooltip.horizontalRule": "Divider",
++  "editor.tooltip.inlineCode": "Inline code",
++  "editor.tooltip.monospace": "Monospace",
+   "editor.tooltip.orderedList": "Numbered list",
+   "editor.tooltip.strikethrough": "Strikethrough",
+   "editor.tooltip.table": "Table",
+diff --git a/i18n/es-ES.json b/i18n/es-ES.json
+index a6c980ec..cf3091e5 100644
+--- a/i18n/es-ES.json
++++ b/i18n/es-ES.json
+@@ -1486,6 +1486,8 @@
+   "editor.tooltip.codeBlock": "Bloque de código",
+   "editor.tooltip.collapsible": "Sección contraíble",
+   "editor.tooltip.horizontalRule": "Separador",
++  "editor.tooltip.inlineCode": "Código en línea",
++  "editor.tooltip.monospace": "Monoespaciado",
+   "editor.tooltip.orderedList": "Lista numerada",
+   "editor.tooltip.strikethrough": "Tachado",
+   "editor.tooltip.table": "Tabla",
