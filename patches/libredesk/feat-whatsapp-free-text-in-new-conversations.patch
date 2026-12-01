@@ -1,0 +1,251 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kuraka <kuraka@localhost>
+Date: Tue, 1 Dec 2026 14:52:39 -0500
+Subject: [PATCH] feat(whatsapp): free text in new conversations
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Kuraka-Severity: normal
+Kuraka-Missing-En: New WhatsApp conversations can only start with an approved template, so you cannot write a plain message.
+Kuraka-Missing-Es: Las conversaciones nuevas de WhatsApp solo pueden empezar con una plantilla aprobada, así que no puedes escribir un mensaje normal.
+Kuraka-Adds-En: The new conversation dialog lets you send a free text message or a template on WhatsApp.
+Kuraka-Adds-Es: El diálogo de nueva conversación permite enviar un mensaje libre o una plantilla por WhatsApp.
+---
+ cmd/conversation.go                           | 23 ++++++---
+ .../conversation/WhatsAppConversationForm.vue | 49 ++++++++++++++-----
+ i18n/en-US.json                               |  2 +
+ i18n/es-ES.json                               |  2 +
+ internal/conversation/whatsapp.go             |  8 ++-
+ 5 files changed, 65 insertions(+), 19 deletions(-)
+
+diff --git a/cmd/conversation.go b/cmd/conversation.go
+index 08b01ac3..8581de78 100644
+--- a/cmd/conversation.go
++++ b/cmd/conversation.go
+@@ -1005,16 +1005,24 @@ func handleCreateConversation(r *fastglue.Request) error {
+ 		app.conversation.UpdateConversationUserAssignee(conversationUUID, req.AssignedAgentID, user)
+ 	}
+ 
+-	// WhatsApp is always an agent-initiated template. Email follows the initiator.
++	// WhatsApp is always agent-initiated, a template or free text. Email follows the initiator.
+ 	agentInitiated := true
+ 	var sendErr error
+ 	switch {
+ 	case channel == whatsappChannel.ChannelWhatsApp:
+-		meta := map[string]any{"whatsapp_template_id": req.WhatsAppTemplateID}
+-		if len(req.WhatsAppTemplateParams) > 0 {
+-			meta["whatsapp_template_params"] = req.WhatsAppTemplateParams
++		meta := map[string]any{}
++		content := ""
++		if req.WhatsAppTemplateID > 0 {
++			meta["whatsapp_template_id"] = req.WhatsAppTemplateID
++			if len(req.WhatsAppTemplateParams) > 0 {
++				meta["whatsapp_template_params"] = req.WhatsAppTemplateParams
++			}
++		} else {
++			// No inbound message exists yet, so the 24h window check is left to Meta.
++			meta[conversation.MetaWhatsAppSkipWindowCheck] = true
++			content = app.conversation.RenderStaffTemplate(conversationUUID, auser.ID, req.Content)
+ 		}
+-		_, sendErr = app.conversation.QueueReply(media, req.InboxID, auser.ID, contactID, conversationUUID, "" /** content **/, nil /** to **/, nil /** cc **/, nil /** bcc **/, "" /** sendFrom **/, meta)
++		_, sendErr = app.conversation.QueueReply(media, req.InboxID, auser.ID, contactID, conversationUUID, content, nil /** to **/, nil /** cc **/, nil /** bcc **/, "" /** sendFrom **/, meta)
+ 	case req.Initiator == umodels.UserTypeAgent:
+ 		content := app.conversation.RenderStaffTemplate(conversationUUID, auser.ID, req.Content)
+ 		_, sendErr = app.conversation.QueueReply(media, req.InboxID, auser.ID, contactID, conversationUUID, content, to, req.CC, req.BCC, req.SendFrom, map[string]any{} /** meta **/)
+@@ -1099,8 +1107,9 @@ func validateCreateConversationRequest(req createConversationRequest, app *App)
+ 
+ 	switch inbox.Channel {
+ 	case whatsappChannel.ChannelWhatsApp:
+-		if req.WhatsAppTemplateID <= 0 {
+-			return "", envelope.NewError(envelope.InputError, app.i18n.Ts("globals.messages.required", "name", "`whatsapp_template_id`"), nil)
++		// A template or a free text message, not both.
++		if req.WhatsAppTemplateID <= 0 && strings.TrimSpace(req.Content) == "" {
++			return "", envelope.NewError(envelope.InputError, app.i18n.Ts("globals.messages.required", "name", "`whatsapp_template_id` or `content`"), nil)
+ 		}
+ 		if req.ContactID <= 0 {
+ 			if req.PhoneNumber == "" {
+diff --git a/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue b/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
+index 498ff379..bcef0c2b 100644
+--- a/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
++++ b/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
+@@ -147,9 +147,26 @@
+     </Alert>
+ 
+     <div v-else class="flex-1 flex flex-col min-h-0 px-3 pt-3">
+-      <p class="text-sm text-muted-foreground mb-2">{{ $t('globals.terms.template', 1) }}</p>
++      <Tabs v-model="mode" class="mb-2 shrink-0">
++        <TabsList>
++          <TabsTrigger value="message">{{ $t('globals.terms.message', 1) }}</TabsTrigger>
++          <TabsTrigger value="template">{{ $t('globals.terms.template', 1) }}</TabsTrigger>
++        </TabsList>
++      </Tabs>
+ 
+-      <template v-if="inboxId">
++      <template v-if="mode === 'message'">
++        <Editor
++          v-model:htmlContent="content"
++          v-model:textContent="contentText"
++          :placeholder="t('globals.terms.typeMessage')"
++          :autoFocus="false"
++          class="w-full flex-1 overflow-y-auto min-h-40 box px-2 py-1"
++          @send="createConversation"
++        />
++        <p class="text-xs text-muted-foreground mt-2">{{ $t('conversation.whatsapp.freeTextHint') }}</p>
++      </template>
++
++      <template v-else-if="inboxId">
+         <WhatsAppTemplatePicker
+           fill
+           class="flex-1"
+@@ -169,7 +186,7 @@
+ 
+     <div v-if="!existingConversation?.exists" class="flex justify-end px-3 py-2 shrink-0">
+       <Button type="submit" :disabled="!canSubmit || loading" :isLoading="loading">
+-        {{ $t('globals.messages.sendTemplate') }}
++        {{ mode === 'message' ? $t('globals.messages.sendMessage') : $t('globals.messages.sendTemplate') }}
+       </Button>
+     </div>
+   </form>
+@@ -183,6 +200,7 @@ import { useRouter } from 'vue-router'
+ import { Alert, AlertDescription } from '@shared-ui/components/ui/alert'
+ import { Button } from '@shared-ui/components/ui/button'
+ import { Input } from '@shared-ui/components/ui/input'
++import { Tabs, TabsList, TabsTrigger } from '@shared-ui/components/ui/tabs'
+ import {
+   Select,
+   SelectContent,
+@@ -191,6 +209,7 @@ import {
+   SelectTrigger,
+   SelectValue
+ } from '@shared-ui/components/ui/select'
++import Editor from '@main/components/editor/ConversationEditor.vue'
+ import ComboBox from '@shared-ui/components/ui/combobox/ComboBox.vue'
+ import SelectAgentCombobox from '@main/components/combobox/SelectAgentCombobox.vue'
+ import SelectTeamCombobox from '@main/components/combobox/SelectTeamCombobox.vue'
+@@ -245,6 +264,9 @@ const inboxId = ref('')
+ const teamId = ref(null)
+ const agentId = ref(userStore.userID ? String(userStore.userID) : 'none')
+ const loading = ref(false)
++const mode = ref('message')
++const content = ref('')
++const contentText = ref('')
+ 
+ const selectedContact = ref(null)
+ const phoneInputRef = ref(null)
+@@ -269,7 +291,7 @@ const { searchResults, highlightedIndex, handleSearchContacts, handleSearchKeydo
+ 
+ const draft = useNewConversationDraft('whatsapp')
+ let templateDraft = draft.value
+-const DRAFT_FIELDS = { inboxId, teamId, agentId, phoneCountryCode, phoneNumber, firstName, lastName }
++const DRAFT_FIELDS = { inboxId, teamId, agentId, phoneCountryCode, phoneNumber, firstName, lastName, mode, content }
+ 
+ onMounted(() => {
+   if (draft.value) {
+@@ -291,9 +313,9 @@ watch(inboxId, (id) => {
+   fetchTemplates(id, selection)
+ })
+ 
+-watch([selectedContact, ...Object.values(DRAFT_FIELDS), selectedTemplate, templateParams, isFetchingTemplates], () => {
++watch([selectedContact, ...Object.values(DRAFT_FIELDS), contentText, selectedTemplate, templateParams, isFetchingTemplates], () => {
+   if (isFetchingTemplates.value) return
+-  const hasContent = selectedTemplate.value || [phoneNumber, firstName, lastName].some((f) => f.value?.trim())
++  const hasContent = selectedTemplate.value || contentText.value.trim() || [phoneNumber, firstName, lastName].some((f) => f.value?.trim())
+   draft.value = hasContent
+     ? {
+         contact: selectedContact.value,
+@@ -354,8 +376,9 @@ const hasContact = computed(() => {
+ const canSubmit = computed(
+   () =>
+     !!inboxId.value &&
+-    !!selectedTemplate.value &&
+-    allParamsFilled.value &&
++    (mode.value === 'message'
++      ? contentText.value.trim() !== ''
++      : !!selectedTemplate.value && allParamsFilled.value) &&
+     hasContact.value &&
+     !existingConversation.value?.exists
+ )
+@@ -379,9 +402,13 @@ const createConversation = async () => {
+     const payload = {
+       inbox_id: Number(inboxId.value),
+       team_id: teamId.value && teamId.value !== 'none' ? Number(teamId.value) : null,
+-      agent_id: agentId.value && agentId.value !== 'none' ? Number(agentId.value) : null,
+-      whatsapp_template_id: selectedTemplate.value.id,
+-      whatsapp_template_params: { ...templateParams }
++      agent_id: agentId.value && agentId.value !== 'none' ? Number(agentId.value) : null
++    }
++    if (mode.value === 'message') {
++      payload.content = content.value
++    } else {
++      payload.whatsapp_template_id = selectedTemplate.value.id
++      payload.whatsapp_template_params = { ...templateParams }
+     }
+     if (selectedContact.value) {
+       payload.contact_id = selectedContact.value.id
+diff --git a/i18n/en-US.json b/i18n/en-US.json
+index d2e65aa3..cbf3c764 100644
+--- a/i18n/en-US.json
++++ b/i18n/en-US.json
+@@ -849,6 +849,7 @@
+   "conversation.whatsapp.error.tooLong": "This message is longer than WhatsApp's limit of {limit} characters. Shorten it and send again.",
+   "conversation.whatsapp.error.windowClosed": "The 24-hour reply window has closed. Send an approved template instead.",
+   "conversation.whatsapp.fileSizeExceeded": "{name} exceeds the {size} MB limit for this file type on WhatsApp.",
++  "conversation.whatsapp.freeTextHint": "With Meta's official API, you can only write freely if the customer wrote to you in the last 24 hours. If not, use a template.",
+   "conversation.whatsapp.noApprovedTemplates": "No approved templates yet. Create and submit one from Admin then WhatsApp templates.",
+   "conversation.whatsapp.templateSent": "Template queued for delivery.",
+   "conversation.whatsapp.unsupportedMessage": "The contact sent something WhatsApp does not deliver to business tools, like a poll or an animated sticker. It is only visible on their phone.",
+@@ -1057,6 +1058,7 @@
+   "globals.messages.selectAFutureTime": "Select a future time",
+   "globals.messages.selectTLS": "Select TLS type",
+   "globals.messages.send": "Send",
++  "globals.messages.sendMessage": "Send message",
+   "globals.messages.sendTemplate": "Send template",
+   "globals.messages.sendUsMessage": "Send us a message",
+   "globals.messages.sending": "Sending...",
+diff --git a/i18n/es-ES.json b/i18n/es-ES.json
+index f9857004..a6c980ec 100644
+--- a/i18n/es-ES.json
++++ b/i18n/es-ES.json
+@@ -1446,6 +1446,7 @@
+   "conversation.whatsapp.error.tooLong": "Este mensaje supera el límite de {limit} caracteres de WhatsApp. Acórtalo y vuelve a enviarlo.",
+   "conversation.whatsapp.error.windowClosed": "La ventana de respuesta de 24 horas se cerró. Envía una plantilla aprobada.",
+   "conversation.whatsapp.fileSizeExceeded": "{name} supera el límite de {size} MB de WhatsApp para este tipo de archivo.",
++  "conversation.whatsapp.freeTextHint": "Con la API oficial de Meta, solo puedes escribir libremente si el cliente te escribió en las últimas 24 horas; si no, usa una plantilla.",
+   "conversation.whatsapp.noApprovedTemplates": "Aún no hay plantillas aprobadas. Ve a Administración > Plantillas de WhatsApp, crea una y envíala a revisión.",
+   "conversation.whatsapp.templateSent": "Plantilla en cola para enviarse.",
+   "conversation.whatsapp.unsupportedMessage": "El contacto envió contenido que WhatsApp no entrega a las herramientas para empresas, como una encuesta o una calcomanía animada. Solo se ve en su teléfono.",
+@@ -1541,6 +1542,7 @@
+   "globals.messages.resend": "Reenviar",
+   "globals.messages.resetToDefault": "Restablecer valores predeterminados",
+   "globals.messages.searchOrEnterNumber": "Busca o ingresa un número",
++  "globals.messages.sendMessage": "Enviar mensaje",
+   "globals.messages.sendTemplate": "Enviar plantilla",
+   "globals.messages.set": "Establecer",
+   "globals.messages.showLess": "Mostrar menos",
+diff --git a/internal/conversation/whatsapp.go b/internal/conversation/whatsapp.go
+index 49a9afd1..e7a8bd1d 100644
+--- a/internal/conversation/whatsapp.go
++++ b/internal/conversation/whatsapp.go
+@@ -32,6 +32,9 @@ const whatsAppMaxTextLength = 4096
+ 
+ const whatsAppMaxCaptionLength = 1024
+ 
++// MetaWhatsAppSkipWindowCheck is set server-side on a new conversation's first free text message.
++const MetaWhatsAppSkipWindowCheck = "whatsapp_skip_window_check"
++
+ // WhatsAppStatus values mirror Meta's delivery lifecycle, kept in message.meta.
+ const (
+ 	WhatsAppStatusSent      = "sent"
+@@ -315,7 +318,10 @@ func (m *Manager) prepareWhatsAppOutbound(inboxRecord imodels.Inbox, conversatio
+ 		}
+ 		rendered = renderTemplateBody(t.BodyContent, templateParams)
+ 	} else {
+-		if !m.whatsAppWindowOpen(conv.ContactID, conv.InboxID) {
++		// A new conversation has no inbound message yet. Meta then decides whether free text is allowed.
++		skipWindow, _ := metaMap[MetaWhatsAppSkipWindowCheck].(bool)
++		delete(metaMap, MetaWhatsAppSkipWindowCheck)
++		if !skipWindow && !m.whatsAppWindowOpen(conv.ContactID, conv.InboxID) {
+ 			return content, envelope.NewError(envelope.InputError, m.i18n.T("conversation.whatsapp.error.windowClosed"), nil)
+ 		}
+ 		if err := m.validateWhatsAppContent(content, hasAttachments); err != nil {
