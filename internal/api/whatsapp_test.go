@@ -48,91 +48,16 @@ func (f *fakeHelpdesk) UpdateWhatsApp(_ context.Context, id int64, w libredesk.W
 	return nil
 }
 
-func (f *fakeHelpdesk) CreateMetaPage(_ context.Context, channel string, p libredesk.MetaPage, token string) (int64, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.metaPages == nil {
-		f.metaPages = map[int64]libredesk.MetaPage{}
-	}
-	if f.whatsAppTokens == nil {
-		f.whatsAppTokens = map[int64]string{}
-	}
-	id := int64(len(f.metaPages) + 300)
-	f.metaPages[id], f.whatsAppTokens[id] = p, token
-	return id, nil
-}
-func (f *fakeHelpdesk) GetMetaPage(_ context.Context, id int64, _ string) (libredesk.MetaPage, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	p, ok := f.metaPages[id]
-	if !ok {
-		return p, libredesk.ErrNotFound
-	}
-	p.AccessToken, p.AppSecret = "", ""
-	return p, nil
-}
-func (f *fakeHelpdesk) UpdateMetaPage(_ context.Context, id int64, _ string, p libredesk.MetaPage, token string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	old, ok := f.metaPages[id]
-	if !ok {
-		return libredesk.ErrNotFound
-	}
-	if p.AccessToken == "" {
-		p.AccessToken = old.AccessToken
-	}
-	if p.AppSecret == "" {
-		p.AppSecret = old.AppSecret
-	}
-	f.metaPages[id], f.whatsAppTokens[id] = p, token
-	return nil
-}
-
-func TestMetaPageChannels(t *testing.T) {
-	h, _, hd := integrations(t)
-	a := h.tenant("A")
-	da := h.domain(a, "a.test")
-	ca := h.admin(a, "a@admin.test")
-	ha := helpdesk(t, ca, a)
-	base := fmt.Sprintf("/domains/%d/meta", da)
-	in := map[string]any{"helpdesk_id": ha, "channel": "messenger", "name": "Página", "page_id": "777", "access_token": "EAApage", "app_secret": "abc"}
-
-	bad := map[string]any{}
-	for k, v := range in {
-		bad[k] = v
-	}
-	bad["page_id"] = "x1"
-	ca.do("POST", base, bad, 422)
-
-	ch := object(t, ca.do("POST", base, in, 201))
-	hook := ch["webhook"].(map[string]any)
-	if hook["url"] != "https://desk.example/webhooks/meta/300" || hook["verify_token"] != hd.whatsAppTokens[300] {
-		t.Fatalf("created: %v", ch)
-	}
-	path := fmt.Sprintf("%s/%.0f", base, ch["id"])
-	ca.do("PUT", path, map[string]any{"name": "Ventas", "page_id": "888"}, 200)
-	if p := hd.metaPages[300]; p.Name != "Ventas" || p.PageID != "888" || p.AccessToken != "EAApage" {
-		t.Fatalf("updated: %+v", p)
-	}
-	if s := object(t, ca.do("GET", path, nil, 200))["settings"].(map[string]any); s["page_id"] != "888" || s["access_token"] != nil {
-		t.Fatalf("get: %v", s)
-	}
-	in["channel"] = "instagram"
-	if hook := object(t, ca.do("POST", base, in, 201))["webhook"].(map[string]any); hook["url"] != "https://desk.example/webhooks/meta/301" {
-		t.Fatalf("instagram: %v", hook)
-	}
-}
-
-func TestMetaChannels(t *testing.T) {
+func TestWhatsAppChannels(t *testing.T) {
 	h, _, hd := integrations(t)
 	a, b := h.tenant("A"), h.tenant("B")
 	da, db := h.domain(a, "a.test"), h.domain(b, "b.test")
 	ca, cb := h.admin(a, "a@admin.test"), h.admin(b, "b@admin.test")
 	ha := helpdesk(t, ca, a)
-	base := fmt.Sprintf("/domains/%d/meta", da)
-	in := map[string]any{"helpdesk_id": ha, "channel": "whatsapp", "name": " Ventas ", "phone_number_id": "123", "waba_id": "456", "access_token": "EAAtoken", "app_secret": "abc"}
+	base := fmt.Sprintf("/domains/%d/whatsapp", da)
+	in := map[string]any{"helpdesk_id": ha, "name": " Ventas ", "phone_number_id": "123", "waba_id": "456", "access_token": "EAAtoken", "app_secret": "abc"}
 
-	for field, value := range map[string]any{"channel": "telegram", "name": "", "phone_number_id": "12a", "waba_id": "", "access_token": "", "app_secret": "a b"} {
+	for field, value := range map[string]any{"name": "", "phone_number_id": "12a", "waba_id": "", "access_token": "", "app_secret": "a b"} {
 		bad := map[string]any{}
 		for k, v := range in {
 			bad[k] = v
@@ -140,7 +65,7 @@ func TestMetaChannels(t *testing.T) {
 		bad[field] = value
 		ca.do("POST", base, bad, 422)
 	}
-	cb.do("POST", fmt.Sprintf("/domains/%d/meta", db), in, 404)
+	cb.do("POST", fmt.Sprintf("/domains/%d/whatsapp", db), in, 404)
 	cb.do("POST", base, in, 404)
 
 	hd.whatsAppErr = &libredesk.APIError{Status: 400, Message: "invalid credentials"}
@@ -163,7 +88,7 @@ func TestMetaChannels(t *testing.T) {
 		t.Fatalf("list: %v", list)
 	}
 	cb.do("GET", path, nil, 404)
-	cb.do("GET", fmt.Sprintf("/domains/%d/meta/%.0f", db, ch["id"]), nil, 404)
+	cb.do("GET", fmt.Sprintf("/domains/%d/whatsapp/%.0f", db, ch["id"]), nil, 404)
 
 	edit := map[string]any{"name": "Soporte", "phone_number_id": "789", "waba_id": "456"}
 	cb.do("PUT", path, edit, 404)
