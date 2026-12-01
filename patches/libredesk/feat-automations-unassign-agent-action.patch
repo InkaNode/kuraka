@@ -1,0 +1,521 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CroaBeast <66433837+CroaBeast@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 10:38:42 -0500
+Subject: [PATCH] feat(automations): unassign agent action
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Kuraka-Severity: normal
+Kuraka-Missing-En: Automations and macros cannot remove the assigned agent from a conversation.
+Kuraka-Missing-Es: Las automatizaciones y las macros no pueden quitar el agente asignado de una conversación.
+Kuraka-Adds-En: Automations and macros can remove the assigned agent from a conversation.
+Kuraka-Adds-Es: Las automatizaciones y las macros pueden quitar el agente asignado de una conversación.
+---
+ cmd/macro.go                                  |   7 +-
+ .../src/composables/useConversationFilters.js |   9 +-
+ .../src/features/admin/macros/formSchema.js   |   4 +-
+ .../main/src/features/command/MacroPicker.vue |   4 +-
+ .../conversation/MacroActionsPreview.vue      |   5 +-
+ frontend/apps/main/src/stores/macro.js        |   1 +
+ .../admin/automations/CreateOrEditRule.vue    |   4 +
+ i18n/en-US.json                               |   1 +
+ i18n/es-ES.json                               |   1 +
+ internal/automation/models/models.go          |   2 +
+ internal/conversation/conversation.go         |  36 +++--
+ internal/conversation/queries.sql             |  15 +-
+ internal/conversation/unassign_test.go        | 133 ++++++++++++++++++
+ 13 files changed, 200 insertions(+), 22 deletions(-)
+ create mode 100644 internal/conversation/unassign_test.go
+
+diff --git a/cmd/macro.go b/cmd/macro.go
+index 589f399f..6527cb69 100644
+--- a/cmd/macro.go
++++ b/cmd/macro.go
+@@ -308,6 +308,9 @@ func setDisplayValues(app *App, actions []autoModels.RuleAction) error {
+ 	}
+ 	for i := range actions {
+ 		actions[i].DisplayValue = []string{}
++		if actions[i].Type == autoModels.ActionUnassignUser {
++			actions[i].Value = []string{}
++		}
+ 		if getter, ok := getters[actions[i].Type]; ok {
+ 			id, _ := strconv.Atoi(actions[i].Value[0])
+ 			if name, err := getter(id); err == nil {
+@@ -334,7 +337,7 @@ func validateMacro(app *App, macro models.Macro) error {
+ 		return envelope.NewError(envelope.InputError, app.i18n.T("globals.messages.somethingWentWrong"), nil)
+ 	}
+ 	for _, a := range act {
+-		if len(a.Value) == 0 {
++		if len(a.Value) == 0 && a.Type != autoModels.ActionUnassignUser {
+ 			return envelope.NewError(envelope.InputError, app.i18n.Ts("globals.messages.empty", "name", a.Type), nil)
+ 		}
+ 	}
+@@ -346,7 +349,7 @@ func isMacroActionAllowed(action string) bool {
+ 	switch action {
+ 	case autoModels.ActionSendPrivateNote, autoModels.ActionReply:
+ 		return false
+-	case autoModels.ActionAssignTeam, autoModels.ActionAssignUser, autoModels.ActionSetStatus, autoModels.ActionSetPriority, autoModels.ActionAddTags, autoModels.ActionSetTags, autoModels.ActionRemoveTags:
++	case autoModels.ActionAssignTeam, autoModels.ActionAssignUser, autoModels.ActionUnassignUser, autoModels.ActionSetStatus, autoModels.ActionSetPriority, autoModels.ActionAddTags, autoModels.ActionSetTags, autoModels.ActionRemoveTags:
+ 		return true
+ 	default:
+ 		return false
+diff --git a/frontend/apps/main/src/composables/useConversationFilters.js b/frontend/apps/main/src/composables/useConversationFilters.js
+index 1738e762..a6b92c8f 100644
+--- a/frontend/apps/main/src/composables/useConversationFilters.js
++++ b/frontend/apps/main/src/composables/useConversationFilters.js
+@@ -7,7 +7,7 @@ import { FIELD_TYPE, FIELD_OPERATORS } from '@/constants/filterConfig'
+ import { useI18n } from 'vue-i18n'
+ import {
+     AlignLeft, AtSign, Bell, CheckCheck, CircleCheck, CircleDot, Clock, Flag, Gauge, Heading, History, Hourglass, Inbox,
+-    Mail, Moon, Phone, Radio, Reply, Shapes, Star, StickyNote, Tag, Tags, Timer, User, UserCheck, Users, Webhook, X
++    Mail, Moon, Phone, Radio, Reply, Shapes, Star, StickyNote, Tag, Tags, Timer, User, UserCheck, UserX, Users, Webhook, X
+ } from 'lucide-vue-next'
+ 
+ export function useConversationFilters () {
+@@ -380,6 +380,10 @@ export function useConversationFilters () {
+             type: FIELD_TYPE.SELECT,
+             entity: 'agent'
+         },
++        unassign_user: {
++            label: t('kuraka.unassignAgent'),
++            icon: UserX
++        },
+         set_status: {
+             label: t('actions.setStatus'),
+             icon: CircleDot,
+@@ -455,6 +459,9 @@ export function useConversationFilters () {
+             type: FIELD_TYPE.SELECT,
+             entity: 'agent'
+         },
++        unassign_user: {
++            label: t('kuraka.unassignAgent')
++        },
+         set_status: {
+             label: t('actions.setStatus'),
+             type: FIELD_TYPE.SELECT,
+diff --git a/frontend/apps/main/src/features/admin/macros/formSchema.js b/frontend/apps/main/src/features/admin/macros/formSchema.js
+index aa850f70..a6624867 100644
+--- a/frontend/apps/main/src/features/admin/macros/formSchema.js
++++ b/frontend/apps/main/src/features/admin/macros/formSchema.js
+@@ -59,9 +59,9 @@ export const createFormSchema = (t) => z.object({
+     }
+   ).refine(
+     (data) => {
+-      // if actions are present, all actions should have type and value defined.
++      // Require a value for actions that take one.
+       if (data.actions && data.actions.length > 0) {
+-        return data.actions.every(action => action.type?.length > 0 && action.value?.length > 0)
++        return data.actions.every(action => action.type?.length > 0 && (action.type === 'unassign_user' || action.value?.length > 0))
+       }
+       return true
+     },
+diff --git a/frontend/apps/main/src/features/command/MacroPicker.vue b/frontend/apps/main/src/features/command/MacroPicker.vue
+index 76895ba7..b0cbd184 100644
+--- a/frontend/apps/main/src/features/command/MacroPicker.vue
++++ b/frontend/apps/main/src/features/command/MacroPicker.vue
+@@ -77,7 +77,7 @@ import { computed, ref, watch, onUnmounted } from 'vue'
+ import { useI18n } from 'vue-i18n'
+ import { useDebounceFn } from '@vueuse/core'
+ import { Letter } from 'vue-letter'
+-import { Users, User, Pin, Rocket, Tags } from 'lucide-vue-next'
++import { Users, User, UserX, Pin, Rocket, Tags } from 'lucide-vue-next'
+ import { CommandGroup, CommandItem } from '@shared-ui/components/ui/command'
+ import { Spinner } from '@shared-ui/components/ui/spinner'
+ import { handleHTTPError } from '@shared-ui/utils/http.js'
+@@ -88,6 +88,7 @@ import { EMITTER_EVENTS } from '@main/constants/emitterEvents'
+ 
+ const ACTION_ICONS = {
+   assign_user: User,
++  unassign_user: UserX,
+   assign_team: Users,
+   set_status: Pin,
+   set_priority: Rocket
+@@ -162,6 +163,7 @@ const ACTION_LABEL_KEYS = {
+ }
+ 
+ const actionLabel = (action) => {
++  if (action.type === 'unassign_user') return t('kuraka.unassignAgent')
+   const values = action.display_value.length > 0 ? action.display_value : action.value
+   return `${t(ACTION_LABEL_KEYS[action.type])}: ${values.join(', ')}`
+ }
+diff --git a/frontend/apps/main/src/features/conversation/MacroActionsPreview.vue b/frontend/apps/main/src/features/conversation/MacroActionsPreview.vue
+index 3ff353b5..551e0262 100644
+--- a/frontend/apps/main/src/features/conversation/MacroActionsPreview.vue
++++ b/frontend/apps/main/src/features/conversation/MacroActionsPreview.vue
+@@ -38,7 +38,7 @@
+ </template>
+ 
+ <script setup>
+-import { X, Users, User, MessageSquare, Tags, Flag } from 'lucide-vue-next'
++import { X, Users, User, UserX, MessageSquare, Tags, Flag } from 'lucide-vue-next'
+ import { Tooltip, TooltipContent, TooltipTrigger } from '@shared-ui/components/ui/tooltip'
+ import { useI18n } from 'vue-i18n'
+ 
+@@ -58,6 +58,7 @@ const getIcon = (type) =>
+   ({
+     assign_team: Users,
+     assign_user: User,
++    unassign_user: UserX,
+     set_status: MessageSquare,
+     set_priority: Flag,
+     add_tags: Tags,
+@@ -66,6 +67,7 @@ const getIcon = (type) =>
+   })[type]
+ 
+ const getDisplayValue = (action) => {
++  if (action.type === 'unassign_user') return t('kuraka.unassignAgent')
+   if (action.display_value?.length) {
+     return action.display_value.join(', ')
+   }
+@@ -73,6 +75,7 @@ const getDisplayValue = (action) => {
+ }
+ 
+ const getTooltip = (action) => {
++  if (action.type === 'unassign_user') return t('kuraka.unassignAgent')
+   const prefixes = {
+     assign_team: t('actions.assignTeam'),
+     assign_user: t('actions.assignAgent'),
+diff --git a/frontend/apps/main/src/stores/macro.js b/frontend/apps/main/src/stores/macro.js
+index a1b6abc4..025939c0 100644
+--- a/frontend/apps/main/src/stores/macro.js
++++ b/frontend/apps/main/src/stores/macro.js
+@@ -30,6 +30,7 @@ export const useMacroStore = defineStore('macroStore', () => {
+     const actionPermissions = {
+         assign_team: perms.CONVERSATIONS_UPDATE_TEAM_ASSIGNEE,
+         assign_user: perms.CONVERSATIONS_UPDATE_USER_ASSIGNEE,
++        unassign_user: perms.CONVERSATIONS_UPDATE_USER_ASSIGNEE,
+         set_status: perms.CONVERSATIONS_UPDATE_STATUS,
+         set_priority: perms.CONVERSATIONS_UPDATE_PRIORITY,
+         send_private_note: perms.MESSAGES_WRITE_PRIVATE,
+diff --git a/frontend/apps/main/src/views/admin/automations/CreateOrEditRule.vue b/frontend/apps/main/src/views/admin/automations/CreateOrEditRule.vue
+index abe402a1..fa7d69bc 100644
+--- a/frontend/apps/main/src/views/admin/automations/CreateOrEditRule.vue
++++ b/frontend/apps/main/src/views/admin/automations/CreateOrEditRule.vue
+@@ -445,6 +445,10 @@ const getRulesValidationError = () => {
+       action.value = ['0']
+     }
+ 
++    if (action.type === 'unassign_user') {
++      continue
++    }
++
+     // Notify uses its own fields instead of value.
+     if (action.type === 'notify') {
+       if (!action.subject?.trim() || !action.message?.trim() || !action.recipients?.length) {
+diff --git a/i18n/en-US.json b/i18n/en-US.json
+index c80764f4..ff981140 100644
+--- a/i18n/en-US.json
++++ b/i18n/en-US.json
+@@ -1624,6 +1624,7 @@
+   "kuraka.teamWeight": "Weight",
+   "kuraka.teamWeightHelp": "When agents sort their team inboxes by weight, higher weights go first. Teams with the same weight stay together.",
+   "kuraka.teamWeightRange": "Weight must be a whole number from 0 to 1000.",
++  "kuraka.unassignAgent": "Unassign agent",
+   "kuraka.weightGroup": "Weight {weight}",
+   "macro.actionNotAllowed": "{name} action not allowed",
+   "macro.actionType": "Action type",
+diff --git a/i18n/es-ES.json b/i18n/es-ES.json
+index 3dd276c3..bc8dda7a 100644
+--- a/i18n/es-ES.json
++++ b/i18n/es-ES.json
+@@ -890,6 +890,7 @@
+   "kuraka.teamWeight": "Peso",
+   "kuraka.teamWeightHelp": "Cuando los agentes ordenan sus bandejas de equipo por peso, los pesos más altos van primero. Los equipos con el mismo peso quedan juntos.",
+   "kuraka.teamWeightRange": "El peso debe ser un número entero de 0 a 1000.",
++  "kuraka.unassignAgent": "Quitar agente asignado",
+   "kuraka.weightGroup": "Peso {weight}",
+   "macro.actionNotAllowed": "Acción {name} no permitida",
+   "macro.actionType": "Tipo de acción",
+diff --git a/internal/automation/models/models.go b/internal/automation/models/models.go
+index 223163de..b960b8eb 100644
+--- a/internal/automation/models/models.go
++++ b/internal/automation/models/models.go
+@@ -13,6 +13,7 @@ import (
+ const (
+ 	ActionAssignTeam      = "assign_team"
+ 	ActionAssignUser      = "assign_user"
++	ActionUnassignUser    = "unassign_user"
+ 	ActionSetStatus       = "set_status"
+ 	ActionSetPriority     = "set_priority"
+ 	ActionSendPrivateNote = "send_private_note"
+@@ -89,6 +90,7 @@ const (
+ var ActionPermissions = map[string]string{
+ 	ActionAssignTeam:      authzModels.PermConversationsUpdateTeamAssignee,
+ 	ActionAssignUser:      authzModels.PermConversationsUpdateUserAssignee,
++	ActionUnassignUser:    authzModels.PermConversationsUpdateUserAssignee,
+ 	ActionSetStatus:       authzModels.PermConversationsUpdateStatus,
+ 	ActionSetPriority:     authzModels.PermConversationsUpdatePriority,
+ 	ActionSendPrivateNote: authzModels.PermMessagesWritePrivate,
+diff --git a/internal/conversation/conversation.go b/internal/conversation/conversation.go
+index f71d831d..ecafb3a6 100644
+--- a/internal/conversation/conversation.go
++++ b/internal/conversation/conversation.go
+@@ -1661,8 +1661,8 @@ func (m *Manager) ApplySLA(conversation models.Conversation, policyID int, actor
+ // ApplyAction applies an action to a conversation, this can be called from multiple packages across the app to perform actions on conversations.
+ // all actions are executed on behalf of the provided user if the user is not provided, system user is used.
+ func (m *Manager) ApplyAction(action amodels.RuleAction, conv models.Conversation, user umodels.User) error {
+-	// CSAT has no value; notify carries its data in dedicated fields.
+-	if len(action.Value) == 0 && action.Type != amodels.ActionSendCSAT && action.Type != amodels.ActionNotify {
++	// CSAT and unassign have no value; notify carries its data in dedicated fields.
++	if len(action.Value) == 0 && action.Type != amodels.ActionSendCSAT && action.Type != amodels.ActionNotify && action.Type != amodels.ActionUnassignUser {
+ 		m.lo.Warn("empty value for action", "type", action.Type, "conversation_uuid", conv.UUID)
+ 		return fmt.Errorf("empty value for action %s", action.Type)
+ 	}
+@@ -1695,6 +1695,8 @@ func (m *Manager) ApplyAction(action amodels.RuleAction, conv models.Conversatio
+ 			return fmt.Errorf("invalid agent ID %q: %w", action.Value[0], err)
+ 		}
+ 		return m.UpdateConversationUserAssignee(conv.UUID, agentID, user)
++	case amodels.ActionUnassignUser:
++		return m.UnassignConversationUser(conv.UUID, user)
+ 	case amodels.ActionSetPriority:
+ 		priorityID, err := strconv.Atoi(action.Value[0])
+ 		if err != nil {
+@@ -1905,15 +1907,10 @@ func (m *Manager) resolveNotifyRecipients(entries []string, conv models.Conversa
+ 
+ // UnassignConversationUser removes the assigned user and records the removal activity.
+ func (m *Manager) UnassignConversationUser(uuid string, actor umodels.User) error {
+-	conversation, err := m.GetConversation(0, uuid, "")
++	previousAssigneeID, err := m.removeConversationAssignee(uuid, models.AssigneeTypeUser, actor)
+ 	if err != nil {
+ 		return err
+ 	}
+-	previousAssigneeID := conversation.AssignedUserID.Int
+-
+-	if err := m.RemoveConversationAssignee(uuid, models.AssigneeTypeUser, actor); err != nil {
+-		return err
+-	}
+ 
+ 	if previousAssigneeID > 0 {
+ 		if err := m.RecordAssigneeUserRemoval(uuid, previousAssigneeID, actor); err != nil {
+@@ -1923,12 +1920,25 @@ func (m *Manager) UnassignConversationUser(uuid string, actor umodels.User) erro
+ 	return nil
+ }
+ 
+-// RemoveConversationAssignee removes assigned user from a conversation.
++// RemoveConversationAssignee removes the specified assignee from a conversation.
+ func (m *Manager) RemoveConversationAssignee(uuid, typ string, actor umodels.User) error {
++	_, err := m.removeConversationAssignee(uuid, typ, actor)
++	return err
++}
++
++func (m *Manager) removeConversationAssignee(uuid, typ string, actor umodels.User) (int, error) {
+ 	prev, prevErr := m.GetConversationListItem(uuid)
+-	if _, err := m.q.RemoveConversationAssignee.Exec(uuid, typ); err != nil {
++	var previousAssigneeID int
++	err := m.q.RemoveConversationAssignee.Get(&previousAssigneeID, uuid, typ)
++	if errors.Is(err, sql.ErrNoRows) {
++		if typ == models.AssigneeTypeUser && errors.Is(prevErr, sql.ErrNoRows) {
++			return 0, envelope.NewError(envelope.NotFoundError, m.i18n.T("validation.notFoundConversation"), nil)
++		}
++		return 0, nil
++	}
++	if err != nil {
+ 		m.lo.Error("error removing conversation assignee", "error", err)
+-		return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.errorUpdatingConversation"), nil)
++		return 0, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.errorUpdatingConversation"), nil)
+ 	}
+ 
+ 	// Trigger webhook for conversation unassigned from user.
+@@ -1954,7 +1964,7 @@ func (m *Manager) RemoveConversationAssignee(uuid, typ string, actor umodels.Use
+ 	next, nextErr := m.GetConversationListItem(uuid)
+ 	if nextErr != nil {
+ 		m.lo.Error("error fetching conversation list item for unassign broadcast", "uuid", uuid, "error", nextErr)
+-		return nil
++		return previousAssigneeID, nil
+ 	}
+ 	var prevPtr *models.ConversationListItem
+ 	if prevErr == nil {
+@@ -1962,7 +1972,7 @@ func (m *Manager) RemoveConversationAssignee(uuid, typ string, actor umodels.Use
+ 	}
+ 	m.BroadcastConvReassignment(prevPtr, &next)
+ 
+-	return nil
++	return previousAssigneeID, nil
+ }
+ 
+ // SendCSATReply sends a CSAT reply message to a conversation. No-op if one was already sent.
+diff --git a/internal/conversation/queries.sql b/internal/conversation/queries.sql
+index 575586a8..a73c649d 100644
+--- a/internal/conversation/queries.sql
++++ b/internal/conversation/queries.sql
+@@ -589,6 +589,7 @@ claimed AS (
+     SET assigned_user_id = $2,
+     updated_at = NOW()
+     WHERE uuid = $1 AND assigned_user_id IS NULL AND assigned_team_id = $3
++    AND NOT EXISTS (SELECT 1 FROM conversation_statuses s WHERE s.id = conversations.status_id AND s.category = 'resolved')
+     AND EXISTS (SELECT 1 FROM assignee)
+     RETURNING id
+ )
+@@ -743,7 +744,9 @@ SELECT
+     inb.name as inbox_name
+ FROM conversations c
+     JOIN inboxes inb ON c.inbox_id = inb.id 
++    LEFT JOIN conversation_statuses s ON s.id = c.status_id
+ WHERE assigned_user_id IS NULL AND assigned_team_id IS NOT NULL
++    AND s.category IS DISTINCT FROM 'resolved'
+ ORDER BY c.created_at ASC;
+ 
+ -- name: add-conversation-tags
+@@ -832,12 +835,20 @@ FROM old WHERE conversations.id = $1
+ RETURNING old.is_first AS is_first_reply;
+ 
+ -- name: remove-conversation-assignee
+-UPDATE conversations
++WITH previous AS (
++    SELECT id, CASE WHEN $2 = 'user' THEN assigned_user_id ELSE assigned_team_id END AS assignee_id
++    FROM conversations
++    WHERE uuid = $1 AND (($2 = 'user' AND assigned_user_id IS NOT NULL) OR ($2 = 'team' AND assigned_team_id IS NOT NULL))
++    FOR UPDATE
++)
++UPDATE conversations c
+ SET
+     assigned_user_id = CASE WHEN $2 = 'user' THEN NULL ELSE assigned_user_id END,
+     assigned_team_id = CASE WHEN $2 = 'team' THEN NULL ELSE assigned_team_id END,
+     updated_at = NOW()
+-WHERE uuid = $1;
++FROM previous
++WHERE c.id = previous.id
++RETURNING previous.assignee_id;
+ 
+ -- name: re-open-conversation
+ -- Open conversation if it is not already open and unset the assigned user if they are away and reassigning.
+diff --git a/internal/conversation/unassign_test.go b/internal/conversation/unassign_test.go
+new file mode 100644
+index 00000000..6875c7b6
+--- /dev/null
++++ b/internal/conversation/unassign_test.go
+@@ -0,0 +1,133 @@
++package conversation
++
++import (
++	"testing"
++
++	amodels "github.com/abhinavxd/libredesk/internal/automation/models"
++	"github.com/abhinavxd/libredesk/internal/conversation/models"
++	"github.com/abhinavxd/libredesk/internal/inbox"
++	mmodels "github.com/abhinavxd/libredesk/internal/media/models"
++	nmodels "github.com/abhinavxd/libredesk/internal/notification/models"
++	"github.com/abhinavxd/libredesk/internal/testutil"
++	umodels "github.com/abhinavxd/libredesk/internal/user/models"
++	wmodels "github.com/abhinavxd/libredesk/internal/webhook/models"
++	"github.com/abhinavxd/libredesk/internal/ws"
++	"github.com/jmoiron/sqlx"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++	"github.com/zerodha/logf"
++)
++
++type unassignUserStore struct {
++	userStore
++	system umodels.User
++}
++
++func (s unassignUserStore) GetSystemUser() (umodels.User, error) { return s.system, nil }
++
++func (s unassignUserStore) Get(id int, _ string, _ []string) (umodels.User, error) {
++	return umodels.User{ID: id, Type: umodels.UserTypeAgent}, nil
++}
++
++func (s unassignUserStore) GetAgentCachedOrLoad(int) (umodels.User, error) {
++	return umodels.User{FirstName: "Ana"}, nil
++}
++
++type unassignInboxStore struct{ inboxStore }
++
++func (unassignInboxStore) Get(int) (inbox.Inbox, error) { return nil, inbox.ErrInboxNotFound }
++
++type unassignMediaStore struct{ mediaStore }
++
++func (unassignMediaStore) LinkMessageMediaTx(*sqlx.Tx, int, []mmodels.Media, []string, int) error {
++	return nil
++}
++
++type unassignWebhooks struct {
++	webhookStore
++	events []wmodels.WebhookEvent
++}
++
++func (w *unassignWebhooks) TriggerEvent(event wmodels.WebhookEvent, _ any) {
++	w.events = append(w.events, event)
++}
++
++type unassignDispatcher struct{ sent int }
++
++func (d *unassignDispatcher) Send(nmodels.Notification) ([]nmodels.DeliveryResult, error) {
++	d.sent++
++	return nil, nil
++}
++
++func TestUnassignUserAction(t *testing.T) {
++	db := testutil.NewDB(t, "unassign_action")
++	lo := logf.New(logf.Opts{})
++	var agentID, contactID, teamID, inboxID int
++	require.NoError(t, db.Get(&agentID, `INSERT INTO users (type, email, first_name, last_name) VALUES ('agent', 'ana@example.test', 'Ana', '') RETURNING id`))
++	require.NoError(t, db.Get(&contactID, `INSERT INTO users (type, email, first_name, last_name) VALUES ('contact', 'cleo@example.test', 'Cleo', '') RETURNING id`))
++	require.NoError(t, db.Get(&teamID, `INSERT INTO teams (name, conversation_assignment_type) VALUES ('Support', 'Round robin') RETURNING id`))
++	_, err := db.Exec(`INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)`, teamID, agentID)
++	require.NoError(t, err)
++	require.NoError(t, db.Get(&inboxID, `INSERT INTO inboxes (name, channel) VALUES ('Chat', 'livechat') RETURNING id`))
++	var systemID int
++	require.NoError(t, db.Get(&systemID, `INSERT INTO users (type, email, first_name, last_name) VALUES ('agent', 'System', 'System', '') RETURNING id`))
++
++	webhooks, dispatcher := &unassignWebhooks{}, &unassignDispatcher{}
++	m, err := New(ws.NewHub(&lo, nil), testutil.NewI18n(t), nil, nil, nil, unassignInboxStore{},
++		unassignUserStore{system: umodels.User{ID: systemID, FirstName: "System"}}, nil, unassignMediaStore{},
++		nil, nil, nil, nil, webhooks, dispatcher, Opts{DB: db, Lo: &lo})
++	require.NoError(t, err)
++
++	var conv models.Conversation
++	require.NoError(t, db.Get(&conv, `INSERT INTO conversations (contact_id, inbox_id, status_id, assigned_user_id, assigned_team_id)
++		VALUES ($1, $2, (SELECT id FROM conversation_statuses WHERE name = 'Open'), $3, $4) RETURNING id, uuid`, contactID, inboxID, agentID, teamID))
++
++	activities := func() (contents []string) {
++		t.Helper()
++		require.NoError(t, db.Select(&contents, `SELECT content FROM conversation_messages WHERE conversation_id = $1 AND type = 'activity' AND sender_id = $2`, conv.ID, systemID))
++		return contents
++	}
++	// Automations pass no user and no value.
++	unassign := models.Conversation{UUID: conv.UUID}
++	action := amodels.RuleAction{Type: amodels.ActionUnassignUser}
++	for range 2 {
++		require.NoError(t, m.ApplyAction(action, unassign, umodels.User{}))
++		var assigned struct {
++			User *int `db:"assigned_user_id"`
++			Team *int `db:"assigned_team_id"`
++		}
++		require.NoError(t, db.Get(&assigned, `SELECT assigned_user_id, assigned_team_id FROM conversations WHERE id = $1`, conv.ID))
++		assert.Nil(t, assigned.User)
++		require.NotNil(t, assigned.Team)
++		contents := activities()
++		require.Len(t, contents, 1)
++		assert.Contains(t, contents[0], "System")
++		assert.Contains(t, contents[0], "Ana")
++		unassigned := 0
++		for _, event := range webhooks.events {
++			if event == wmodels.EventConversationUnassigned {
++				unassigned++
++			}
++		}
++		assert.Equal(t, 1, unassigned)
++		assert.Zero(t, dispatcher.sent)
++	}
++
++	// Round robin can pick up an open conversation, but cannot claim a resolved one from a stale list.
++	for status, listed := range map[string]int{"Open": 1, "Resolved": 0, "Closed": 0} {
++		db.MustExec(`UPDATE conversations SET status_id = (SELECT id FROM conversation_statuses WHERE name = $2) WHERE id = $1`, conv.ID, status)
++		waiting, err := m.GetUnassignedConversations()
++		require.NoError(t, err)
++		assert.Len(t, waiting, listed, status)
++		if listed == 0 {
++			require.ErrorIs(t, m.ClaimUnassignedConversation(conv.UUID, agentID, teamID, umodels.User{ID: systemID}), ErrConversationAlreadyAssigned)
++		}
++	}
++
++	// Macros pass the acting agent explicitly.
++	db.MustExec(`UPDATE conversations SET assigned_user_id = $2 WHERE id = $1`, conv.ID, agentID)
++	require.NoError(t, m.ApplyAction(action, unassign, umodels.User{ID: agentID, FirstName: "Ana"}))
++	var content string
++	require.NoError(t, db.Get(&content, `SELECT content FROM conversation_messages WHERE conversation_id = $1 AND type = 'activity' AND sender_id = $2`, conv.ID, agentID))
++	assert.Contains(t, content, "Ana")
++}
