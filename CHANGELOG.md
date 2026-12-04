@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-03
+
+### Added
+
+- **Addon problems named**: when the webmail or Desk shows its original design, **System > Updates** lists which parts failed.
+
+### Fixed
+
+- **Info tips** stay inside the screen instead of being cut off at the edge.
+- **Webmail design check**: it only runs once Stalwart's admin screen has loaded and retries once, so a slow start, the setup wizard or a Stalwart error page no longer switches the webmail to its original design. Collapsed menu groups and the search box are recognized.
+
 ## [0.5.0] - 2026-12-03
 
 ### Added
@@ -165,6 +176,7 @@ First release.
 - CI with GitHub Actions: Go and web checks plus integration tests against a real Stalwart.
 - Deployment bundle (`deploy/`) with Caddy, Stalwart and Kuraka, and an install guide.
 
+[0.5.1]: https://github.com/InkaNode/kuraka/releases/tag/v0.5.1
 [0.5.0]: https://github.com/InkaNode/kuraka/releases/tag/v0.5.0
 [0.4.1]: https://github.com/InkaNode/kuraka/releases/tag/v0.4.1
 [0.4.0]: https://github.com/InkaNode/kuraka/releases/tag/v0.4.0
