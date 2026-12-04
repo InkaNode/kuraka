@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-03
+
+### Added
+
+- **Custom DNS records**: a domain's **DNS** tab has a **Custom records** section to add, edit and delete CNAME, TXT, A, AAAA and MX records for any service (Shopify, Google, Meta...), with the Cloudflare proxy off by default. **Publish to Cloudflare** creates or updates only those records and never changes or deletes mail records or records the panel did not create. A record that clashes with one already in Cloudflare is listed as a conflict and is only replaced after confirming **Replace**. **Verify DNS** shows each custom record's status. See [docs/integrations.md](docs/integrations.md).
+
 ## [0.4.1] - 2026-12-01
 
 ### Added
@@ -159,6 +165,7 @@ First release.
 - CI with GitHub Actions: Go and web checks plus integration tests against a real Stalwart.
 - Deployment bundle (`deploy/`) with Caddy, Stalwart and Kuraka, and an install guide.
 
+[0.5.0]: https://github.com/InkaNode/kuraka/releases/tag/v0.5.0
 [0.4.1]: https://github.com/InkaNode/kuraka/releases/tag/v0.4.1
 [0.4.0]: https://github.com/InkaNode/kuraka/releases/tag/v0.4.0
 [0.3.2]: https://github.com/InkaNode/kuraka/releases/tag/v0.3.2
