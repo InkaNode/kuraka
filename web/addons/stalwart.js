@@ -1,20 +1,28 @@
 (() => {
   'use strict';
+  const navGroup = 'button[data-state][aria-expanded]';
+  const search = '[data-slot="dialog-content"] [data-slot="command"]';
+  const searchItems = `${search} [data-slot="command-item"]`;
   const probes = {
     sidebar: '#app-sidebar',
     'sidebar-toggle': 'header [aria-controls="app-sidebar"][aria-expanded]',
-    'nav-links': '#app-sidebar nav a[href], #app-sidebar nav button[aria-describedby]',
+    'nav-links': `#app-sidebar nav :is(a[href], button[aria-describedby], ${navGroup})`,
     'user-menu': 'header [data-slot="dropdown-menu-trigger"]',
-    'brand-logo': 'header a:is([href="/"], [href="/admin"], [href="/admin/"], [href="/account"], [href="/account/"]) > :is(img, svg), .tile svg[aria-label="Stalwart Logo"], #logo-wrap > :is(img:not([data-kuraka-logo]), svg[aria-label="Stalwart"])',
-    'search-items': '[data-slot="command-item"][data-value]',
+    'brand-logo': 'header a:is([href="/"], [href="/admin"], [href="/admin/"], [href="/account"], [href="/account/"]) > :is(img, svg):not([data-kuraka-logo]), '
+      + '#root .tile:has(form #username) > div > :is(img, svg):not([data-kuraka-logo]), #root > div > header > svg.h-7[aria-label], '
+      + '#logo-wrap > :is(img:not([data-kuraka-logo]), svg[aria-label="Stalwart"])',
+    'search-items': `${searchItems}[data-value*="|"]`,
   };
   const managed = new Set(['x:Account/User', 'x:Tenant', 'x:Domain', 'x:DkimSignature']);
   const failed = new Set();
   const loaded = document.readyState === 'complete' ? Promise.resolve()
     : new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
   // Admins also reach the Management section from /account.
-  const admin = () => /^\/(?:admin|account)(?:\/|$)/.test(location.pathname);
-  let schema = null, schemaToken = '', queued = false, showAll = false, brandedTitle = '';
+  const admin = () => /^\/(?:admin|account)(?:\/|$)/.test(location.pathname)
+    && !/\/(?:login|oauth\/callback|bootstrap)(?:\/|$)/.test(location.pathname);
+  const shell = () => document.querySelector('#root > div > div > main');
+  let schema = null, schemaToken = '', schemaRequest, ready = false, checking = false;
+  let queued = false, showAll = false, brandedTitle = '';
   // New key: the fork's kuraka.showAll could keep everything shown; hidden is the default.
   const showAllKey = 'kuraka.addon.stalwart.showAll';
   try { showAll = localStorage.getItem(showAllKey) === 'true'; } catch { /* Use the default. */ }
@@ -25,6 +33,7 @@
   }).then(config => {
     if (config.disabled) return;
     document.documentElement.classList.add('kuraka-stalwart');
+    const base = document.querySelector('base') ? new URL(document.baseURI).pathname.replace(/\/+$/, '') : '';
     const toggle = document.createElement('button');
     toggle.type = 'button';
     toggle.addEventListener('click', () => {
@@ -49,18 +58,19 @@
     // frugal: links upstream hides for permissions count as shown, so a group mixing
     // those with Enterprise links stays visible; the fork hid it.
     const allHidden = nodes => nodes.every(node => node.view ? hiddenView(node.view) : allHidden(node.children));
-    function loadSchema() {
-      if (!admin() || schema) return;
+    function loadSchema(retry = false) {
+      if (!admin() || schema || schemaRequest) return schemaRequest;
       // Same endpoint and persisted bearer token as services/jmap/client.ts and authStore.ts.
       let token;
       try { token = JSON.parse(sessionStorage.getItem('stalwart-auth'))?.state?.accessToken; } catch { return; }
-      // Retry only with a new token, e.g. after the WebUI refreshes an expired one.
-      if (!token || token === schemaToken) return;
+      if (!token || (token === schemaToken && !retry)) return;
       schemaToken = token;
-      fetch('/api/schema', { headers: { Authorization: `Bearer ${token}` }, redirect: 'error' })
+      schemaRequest = fetch('/api/schema', { headers: { Authorization: `Bearer ${token}` }, redirect: 'error' })
         .then(response => { if (!response.ok) throw new Error('Schema unavailable'); return response.json(); })
-        .then(value => { if (value?.objects && Array.isArray(value.layouts)) schema = value; schedule(); })
-        .catch(() => { /* The compatibility check restores navigation when schema is unavailable. */ });
+        .then(value => { if (value?.objects && Array.isArray(value.layouts)) schema = value; })
+        .catch(() => { /* The compatibility check retries before restoring navigation. */ })
+        .finally(() => { schemaRequest = null; schedule(); });
+      return schemaRequest;
     }
     function setHidden(node, hide) {
       if (hide && !node.hasAttribute('data-kuraka-hidden')) node.setAttribute('data-kuraka-hidden', '');
@@ -104,14 +114,14 @@
       document.querySelectorAll('[data-kuraka-logo]').forEach(image => {
         if (!image.previousElementSibling?.hasAttribute('data-kuraka-logo-original')) image.remove();
       });
-      const hide = admin() && !showAll && !['sidebar', 'sidebar-toggle', 'nav-links'].some(id => failed.has(id));
+      const trigger = document.querySelector(probes['user-menu']);
+      const menu = !failed.has('user-menu') && trigger && document.getElementById(trigger.getAttribute('aria-controls'));
+      const hide = admin() && !showAll && !['sidebar', 'sidebar-toggle', 'nav-links', 'view-schema'].some(id => failed.has(id));
       document.querySelectorAll('[data-kuraka-hidden]').forEach(node => setHidden(node, false));
       if (hide) {
-        const links = '#app-sidebar nav a[href]' + (failed.has('user-menu') ? '' : ', [data-slot="dropdown-menu-content"] a[href]');
-        document.querySelectorAll(links).forEach(link => {
+        document.querySelectorAll('#app-sidebar nav a[href]').forEach(link => {
           let path;
           try { path = decodeURIComponent(new URL(link.href, location.href).pathname); } catch { return; }
-          const base = new URL(document.baseURI).pathname.replace(/\/$/, '');
           const view = (base && path.startsWith(`${base}/`) ? path.slice(base.length) : path).replace(/^\/[^/]+\//, '');
           setHidden(link, hiddenView(view));
         });
@@ -131,8 +141,8 @@
             walk(node.children);
           });
           walk(section.children);
-          // Radix CollapsibleTrigger sets aria-controls; its parent is the Collapsible root.
-          nav.querySelectorAll('button[aria-controls]').forEach(button => {
+          // Radix sets data-state and aria-expanded even when the group is collapsed.
+          nav.querySelectorAll(navGroup).forEach(button => {
             const name = button.querySelector('span.truncate')?.textContent;
             if (gone.has(name) && !shown.has(name)) setHidden(button.parentElement, true);
           });
@@ -141,14 +151,16 @@
           const layout = layouts.find(item => item.name === button.getAttribute('aria-label'));
           if (layout && allHidden(layout.children)) setHidden(button, true);
         });
-        if (!failed.has('user-menu')) document.querySelectorAll('[data-slot="dropdown-menu-content"] [data-slot="dropdown-menu-item"]:has(svg.lucide-sparkles)').forEach(item => {
+        if (menu) menu.querySelectorAll('[data-slot="dropdown-menu-group"] [data-slot="dropdown-menu-item"]').forEach(item => {
+          const layout = layouts.find(entry => entry.name === item.textContent.trim());
+          if (layout && layout.name !== nav?.getAttribute('aria-label') && allHidden(layout.children)) setHidden(item, true);
+        });
+        if (menu) menu.querySelectorAll('[data-slot="dropdown-menu-item"]:has(svg.lucide-sparkles)').forEach(item => {
           setHidden(item, true);
           if (item.nextElementSibling?.matches('[data-slot="dropdown-menu-separator"]')) setHidden(item.nextElementSibling, true);
         });
       }
-      const trigger = document.querySelector(probes['user-menu']);
-      const menu = trigger && document.getElementById(trigger.getAttribute('aria-controls'));
-      const target = admin() ? (!failed.has('user-menu') && menu) || (!failed.has('sidebar') && document.querySelector(probes.sidebar)) : null;
+      const target = admin() ? menu || (!failed.has('sidebar') && document.querySelector(probes.sidebar)) : null;
       if (target) {
         const es = (document.documentElement.lang || navigator.language).toLowerCase().startsWith('es');
         const label = showAll
@@ -161,42 +173,60 @@
         if (toggle.getAttribute('aria-pressed') !== pressed) toggle.setAttribute('aria-pressed', pressed);
         if (toggle.parentNode !== target) target.append(toggle);
       } else toggle.remove();
+      if (ready && !checking && admin() && shell()) void check();
     }
     function schedule() { if (!queued) { queued = true; requestAnimationFrame(apply); } }
     // cmdk keeps its React item registry: never activate a visually hidden result.
     document.addEventListener('keydown', event => {
-      if (event.key === 'Enter' && event.target.closest('[data-slot="command"]')?.querySelector('[data-selected="true"][data-kuraka-hidden]')) {
+      if (event.key === 'Enter' && event.target.closest(search)?.querySelector('[data-selected="true"][data-kuraka-hidden]')) {
         event.preventDefault(); event.stopImmediatePropagation();
       }
     }, true);
     new MutationObserver(schedule).observe(document.documentElement, {
       subtree: true, childList: true, characterData: true, attributes: true,
-      attributeFilter: ['href', 'src', 'lang', 'aria-controls', 'data-value'],
+      attributeFilter: ['href', 'src', 'lang', 'aria-controls', 'aria-expanded', 'data-value'],
     });
     window.addEventListener('popstate', schedule);
     window.addEventListener('storage', event => {
       if (event.key === showAllKey) { showAll = event.newValue === 'true'; schedule(); }
     });
     apply();
-    loaded.then(() => setTimeout(async () => {
-      const shell = !/\/(?:login|oauth\/callback|bootstrap)(?:\/|$)/.test(location.pathname);
-      const expected = shell ? ['brand-logo'] : [];
-      if (admin() && shell) {
-        expected.push('user-menu', 'sidebar-toggle');
-        // Sidebar can legitimately be closed on mobile or by user choice.
-        if (document.querySelector('header [aria-controls="app-sidebar"][aria-expanded="true"]')) expected.push('sidebar', 'nav-links');
-        if (document.querySelector('[data-slot="command"] [data-slot="command-item"]')) expected.push('search-items');
-        if (!schema) failed.add('view-schema');
+    function missingProbes() {
+      if (!admin()) return null;
+      const missing = [];
+      // Login, session startup, bootstrap and WebUI's own load error (a div[role=alert],
+      // e.g. server down) render without the portal shell: nothing to judge there.
+      if (!shell()) return null;
+      const expected = ['brand-logo', 'user-menu', 'sidebar-toggle'];
+      // Sidebar can legitimately be closed on mobile or by user choice.
+      if (document.querySelector(`${probes['sidebar-toggle']}[aria-expanded="true"]`)) expected.push('sidebar', 'nav-links');
+      if (document.querySelector(searchItems)) expected.push('search-items');
+      missing.push(...expected.filter(id => !document.querySelector(probes[id])));
+      if (!schema && schemaToken) missing.push('view-schema');
+      return schemaToken || missing.length ? missing : null;
+    }
+    async function check() {
+      checking = true;
+      await loadSchema();
+      let missing = missingProbes();
+      if (!missing || missing.length) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        await loadSchema(true);
+        missing = missingProbes();
       }
-      expected.forEach(id => { if (!document.querySelector(probes[id])) failed.add(id); });
+      if (!missing) { checking = false; return; }
+      missing.forEach(id => failed.add(id));
       if (failed.has('brand-logo')) {
         document.querySelectorAll('[data-kuraka-logo]').forEach(node => node.remove());
         document.querySelectorAll('[data-kuraka-logo-original]').forEach(node => node.removeAttribute('data-kuraka-logo-original'));
         document.querySelectorAll('[data-kuraka-src]').forEach(node => { node.setAttribute('src', node.getAttribute('data-kuraka-src')); node.removeAttribute('data-kuraka-src'); });
       }
       schedule();
-      const missing = [...failed], key = 'kuraka.addon.stalwart.ok';
-      try { if (!missing.length && sessionStorage.getItem(key)) return; } catch { /* Storage can be blocked. */ }
+      const key = 'kuraka.addon.stalwart.ok';
+      try {
+        if (missing.length) sessionStorage.removeItem(key);
+        else if (sessionStorage.getItem(key)) return;
+      } catch { /* Storage can be blocked. */ }
       const meta = document.querySelector('meta[name="app-version"], meta[name="application-version"]');
       const version = (meta?.content || '').slice(0, 40);
       try {
@@ -207,6 +237,7 @@
           try { sessionStorage.setItem(key, 'true'); } catch { /* Keep working without storage. */ }
         }
       } catch { /* Reporting must not interrupt Stalwart. */ }
-    }, 5000));
+    }
+    loaded.then(() => setTimeout(() => { ready = true; schedule(); }, 5000));
   }).catch(() => { /* Preserve the original UI when configuration is unavailable. */ });
 })();
