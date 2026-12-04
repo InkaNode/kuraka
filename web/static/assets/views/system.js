@@ -164,7 +164,14 @@ export async function systemView() {
       broken ? h('div', { class: 'row gap-1', role: 'status' },
         badge(t('system.addons.original'), 'warn'), infoTip(t('system.addons.fix', { app: name })),
         report.at ? h('span', { class: 'muted' }, formatDate(report.at)) : null)
-        : badge(t('system.addons.working'), 'ok'), control);
+        : badge(t('system.addons.working'), 'ok'),
+      broken ? h('p', { class: 'help' }, t('system.addons.missing', {
+        parts: report.missing.map(id => {
+          const key = `system.addons.probe.${id}`;
+          const label = t(key);
+          return label === key ? id : label;
+        }).join(', '),
+      })) : null, control);
     return addonNodes[app];
   }
 

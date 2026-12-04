@@ -223,6 +223,12 @@ func TestAddonReports(t *testing.T) {
 	if view["stalwart"].(map[string]any)["report"] != nil {
 		t.Fatal(view)
 	}
+	addonRequest(t, h, "POST", "/_kuraka/addon/stalwart/report", `{"version":"v2.1.2","missing":["brand-logo","nav-links","view-schema"]}`, 204)
+	view = object(t, h.root.do("GET", "/addons", nil, 200))
+	missing := view["stalwart"].(map[string]any)["report"].(map[string]any)["missing"].([]any)
+	if len(missing) != 3 || missing[0] != "brand-logo" || missing[1] != "nav-links" || missing[2] != "view-schema" {
+		t.Fatal(missing)
+	}
 	for _, app := range []string{"stalwart", "desk"} {
 		// Exactly 40 printable characters and 20 valid missing keys are accepted.
 		valid, err := json.Marshal(map[string]any{"version": strings.Repeat("x", 40), "missing": strings.Split(strings.Repeat("a,", 19)+"a", ",")})
