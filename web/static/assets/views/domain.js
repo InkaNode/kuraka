@@ -328,6 +328,7 @@ export async function domainView(ctx) {
       zones.map(zone => card(h('div', { class: 'stack gap-2' },
         h('h2', { class: 'row gap-1' }, h('span', { class: 'mono' }, zone.name), badge(t(zone.primary ? 'dns.primary' : 'dns.alias'), zone.primary ? 'ok' : 'neutral')),
         recordsTable(zone.records, automation.slot)))),
+      automation.custom,
       card(h('div', { class: 'stack gap-2' }, h('h2', {}, t('dns.dkim')), h('p', { class: 'muted' }, t('dns.dkim.intro')),
         table({ rows: domain.dkim || [], empty: emptyState({ icon: 'key', title: t('dns.dkim.empty') }), columns: [
           { label: t('dns.dkim.selector'), render: k => h('span', { class: 'mono' }, k.selector) },
