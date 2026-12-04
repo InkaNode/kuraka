@@ -17,6 +17,9 @@ A helpdesk is never global: one Libredesk shared by two tenants would let their 
 ```
 dns_providers   (id, tenant_id NULL→tenants, kind CHECK kind='cloudflare', name, token_enc, created_at)
 domains         + dns_provider_id NULL→dns_providers ON DELETE SET NULL
+dns_records     (id, domain_id→domains ON DELETE CASCADE, type CHECK IN (A,AAAA,CNAME,MX,TXT), name ('@' = apex, else relative),
+                 content, priority NULL (MX only), proxied DEFAULT 0, cloudflare_id NULL, created_at, updated_at,
+                 UNIQUE(domain_id,type,name,content))                                       -- migration 0013
 helpdesks       (id, tenant_id NOT NULL→tenants, kind CHECK kind='libredesk', name, url, api_key, api_secret_enc,
                  status CHECK IN (pending,ready) DEFAULT ready, setup_secret_enc DEFAULT '', created_at)
 helpdesk_links  (id, domain_id→domains ON DELETE CASCADE, account_id, helpdesk_id→helpdesks ON DELETE CASCADE,
@@ -51,6 +54,20 @@ Package `internal/dnsplan`:
   - Conflicts are applied only with `replace_conflicts: true`, because replacing an MX moves the mail. directorioarenales.com still receives mail at Purelymail.
   - Records Kuraka does not manage are never touched.
 - **Check** compares desired records with what the world sees: through Cloudflare when the domain has a provider, otherwise through public DNS (`net.Resolver` pointed at `KURAKA_DNS_RESOLVER`, default `1.1.1.1:53`). Each record becomes `ok`, `missing` or `different`.
+
+### Custom DNS records
+
+Extra records a domain needs besides the mail ones (Shopify, Google, Meta...), kept in `dns_records` and shown under "Custom records" in the DNS tab.
+
+- **Validation** (`dnsplan.NormalizeCustom`): type in A, AAAA, CNAME, MX, TXT; name `@` or DNS labels (underscores allowed, so `pdk1._domainkey.maileruwp` works), and a trailing `.<domain>` or the full name is stripped; A is IPv4, AAAA is IPv6, CNAME and MX are host names, TXT is non-empty up to 2048 characters; `priority` is required (0-65535) for MX and rejected otherwise; `proxied` is accepted only for A, AAAA and CNAME and is off by default. The same type, name and content twice is `409`.
+- **Publish** (`POST /dns/plan` and `/dns/apply`, same endpoints as the mail records) also returns `custom: [{id, op, conflicts}]` and applies only these records, after the mail records, against a fresh read of the zone (`dnsplan.PlanCustom`). It never deletes, and never changes a record that is not the custom record's own. Records it writes carry the comment `custom record from Kuraka` (not `managed by Kuraka`, so mail publishing never plans changes to them). Per record, looking at the zone records at the same name:
+  - same type, name and content exists: `ok`, its id is stored, nothing is written (proxied is fixed if the panel created it);
+  - the stored `cloudflare_id` is a record the panel created: `update` in place;
+  - CNAME: any record at the name with other content is a `conflict`; A and AAAA: an A, AAAA or CNAME with other content; MX: any MX at the name (it would change mail routing); TXT: never, several TXT per name are normal;
+  - otherwise `create` (proxied as stored, priority for MX) and the new id is stored.
+- **Conflicts** are not written. They are listed per record with the existing type and content. `POST /domains/{id}/dns/records/{record}/replace` with `{existing_id}` (one of those conflicts) overwrites that Cloudflare record with the custom one; the UI asks for confirmation first.
+- **Delete** removes the row and, only if `cloudflare_id` is set and the zone record has that id, the panel's comment and the same content, that Cloudflare record. Any other record stays. Editing saves the row; the next publish updates the Cloudflare record by its id.
+- **Check** adds `custom: [{id, status, found, conflicts}]`: `ok`, `missing`, `different` or `conflict`, against the zone with a provider and against public DNS (`CheckPublic`, which also resolves A and AAAA) without one. It does not change the mail `summary`.
 
 ## Libredesk (Phase 2.5)
 
@@ -195,7 +212,10 @@ Stalwart blocks addresses that look like attacks, such as many failed logins or 
 | `POST /domains/{id}/dns/zone` | domain access + provider usable | `{provider_id}`; creates the Cloudflare zone, assigns the provider, returns `{domain, zone: {name, status, name_servers}}` |
 | `GET /domains/{id}/dns/check` | domain access | per-record status and summary |
 | `POST /domains/{id}/dns/plan` | domain access, provider set | dry run: changes and conflicts |
-| `POST /domains/{id}/dns/apply` | domain access, provider set | `{replace_conflicts}`; returns applied changes |
+| `POST /domains/{id}/dns/apply` | domain access, provider set | `{replace_conflicts}`; returns applied changes and `custom` (see Custom DNS records) |
+| `GET/POST /domains/{id}/dns/records` | domain access | list or add a custom record `{type, name, content, priority?, proxied?}`; `201` on create, `422` names the invalid field, `409` duplicate |
+| `PUT/DELETE /domains/{id}/dns/records/{record}` | domain access | edit (same body) or delete; delete also removes the Cloudflare record the panel published |
+| `POST /domains/{id}/dns/records/{record}/replace` | domain access, provider set | `{existing_id}`: overwrite that conflicting Cloudflare record with the custom one |
 | `PUT /domains/{id}/alias-redirect` | domain access, provider set | `{target}`: alias domains' web redirects to the target URL |
 | `GET/POST /helpdesks`, `DELETE /helpdesks/{id}` | superadmin; tenant_admin for own tenant | credentials verified on create |
 | `POST /helpdesks/provision` | superadmin | `{tenant_id, host, install?}`; deployment ZIP and `X-Kuraka-DNS` by default; `install:true` queues host installation and returns `201` helpdesk JSON plus `dns`; stores pending helpdesk |

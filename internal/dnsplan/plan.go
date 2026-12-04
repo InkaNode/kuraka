@@ -8,11 +8,12 @@ import (
 	"github.com/InkaNode/kuraka/internal/stalwart"
 )
 
-// Existing is a provider record. Managed identifies records owned by Kuraka.
+// Existing is a provider record. Managed identifies mail records owned by
+// Kuraka; Custom, records the panel published for a custom record.
 type Existing struct {
-	ID, Type, Name, Content string
-	Priority                int
-	Managed                 bool
+	ID, Type, Name, Content  string
+	Priority                 int
+	Managed, Custom, Proxied bool
 }
 
 type Op string

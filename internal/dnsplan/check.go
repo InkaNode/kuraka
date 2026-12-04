@@ -124,6 +124,24 @@ func lookup(ctx context.Context, r Resolver, record stalwart.Record) ([]Existing
 				add(fmt.Sprintf("%d %d %s", srv.Weight, srv.Port, srv.Target), int(srv.Priority))
 			}
 		}
+	case "A", "AAAA":
+		ips, ok := r.(interface {
+			LookupIP(ctx context.Context, network, host string) ([]net.IP, error)
+		})
+		if !ok {
+			return nil, fmt.Errorf("dnsplan: resolver cannot look up %s records", record.Type)
+		}
+		network := "ip4"
+		if recordType(record.Type) == "AAAA" {
+			network = "ip6"
+		}
+		found, err := ips.LookupIP(ctx, network, record.Name)
+		if err != nil {
+			return nil, err
+		}
+		for _, ip := range found {
+			add(ip.String(), 0)
+		}
 	default:
 		return nil, fmt.Errorf("dnsplan: unsupported public DNS record type %q", record.Type)
 	}

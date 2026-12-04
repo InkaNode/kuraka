@@ -19,6 +19,11 @@ import (
 
 const managedComment = "managed by Kuraka"
 
+// customComment marks the Cloudflare records the panel published for custom
+// records. It differs from managedComment so mail publishing never plans
+// changes to them.
+const customComment = "custom record from Kuraka"
+
 func (s *Server) domainDNS(r *http.Request, d store.Domain) (stalwart.Domain, []stalwart.Record, error) {
 	remote, err := s.sw.GetDomain(r.Context(), d.StalwartID)
 	if err != nil {
@@ -165,7 +170,7 @@ func loadDNS(ctx context.Context, client DNSAPI, names []string) (dnsSnapshot, e
 			if record.Type == "TLSA" && record.TLSA != nil {
 				content = fmt.Sprintf("%d %d %d %s", record.TLSA.Usage, record.TLSA.Selector, record.TLSA.MatchingType, record.TLSA.Certificate)
 			}
-			snap.actual = append(snap.actual, dnsplan.Existing{ID: record.ID, Type: record.Type, Name: record.Name, Content: content, Priority: priority, Managed: record.Comment == managedComment})
+			snap.actual = append(snap.actual, dnsplan.Existing{ID: record.ID, Type: record.Type, Name: record.Name, Content: content, Priority: priority, Managed: record.Comment == managedComment, Custom: record.Comment == customComment, Proxied: record.Proxied})
 		}
 	}
 	return snap, nil
@@ -217,7 +222,11 @@ func (s *Server) checkDNS(_ http.ResponseWriter, r *http.Request) (any, error) {
 		records = append(records, map[string]any{"name": status.Record.Name, "type": status.Record.Type, "value": status.Record.Value, "priority": status.Record.Priority, "status": status.Status, "found": found})
 		summary[string(status.Status)]++
 	}
-	return map[string]any{"records": records, "summary": summary}, nil
+	custom, err := s.checkCustom(r, d)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"records": records, "summary": summary, "custom": custom}, nil
 }
 
 func cloudflareRecord(r stalwart.Record) (cloudflare.Record, error) {
@@ -332,7 +341,11 @@ func (s *Server) changeDNS(r *http.Request, apply bool) (any, error) {
 		applied++
 		state(r).detail = fmt.Sprintf("applied=%d", applied)
 	}
-	return map[string]any{"changes": out, "applied": applied}, nil
+	custom, wrote, err := s.changeCustom(r, d, client, append([]string{d.Name}, remote.Aliases...), snap, applied > 0, apply)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"changes": out, "applied": applied + wrote, "custom": custom}, nil
 }
 
 func (s *Server) aliasRedirect(_ http.ResponseWriter, r *http.Request) (any, error) {
