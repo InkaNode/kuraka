@@ -16,7 +16,7 @@ fix-livechat-do-not-ask-returning-visitors-for-their-last-na.patch
 feat-tags-colour-fills-the-whole-tag-chip-in-soft-shades.patch
 fix-conversation-drop-resolved-conversations-from-the-list-r.patch
 feat-inboxes-inbox-switcher-grouped-by-client.patch
--feat-conversation-smaller-grouped-and-collapsible-activity-e.patch
+feat-conversation-smaller-grouped-and-collapsible-activity-e.patch
 -feat-account-profile-photo-menu-under-Account.patch
 -feat-conversation-list-or-status-groups-view.patch
 -feat-sidebar-collapse-the-inbox-sidebar-to-icons.patch
