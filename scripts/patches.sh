@@ -47,7 +47,7 @@ clone() {
 
 series() { grep -v '^[[:space:]]*$' "$pdir/series" || true; }
 
-trailer() { sed -n "s/^$1: //p" "$2" | head -n 1; }
+trailer() { sed -n "/^$1: /{s///p;q;}" "$2"; }
 
 export_patches() {
   local sha name key entry n
@@ -96,14 +96,14 @@ report_skip() {
   files=$(git -C "$dir" diff --name-only --diff-filter=U)
   if [[ -n $files ]]; then
     printf 'Conflicts in:\n\n%s\n\n' "$(sed 's/.*/- `&`/' <<< "$files")"
-    printf '<details><summary>Conflicts</summary>\n\n```diff\n%s\n```\n</details>\n\n' "$(git -C "$dir" diff | head -n 200)"
+    printf '<details><summary>Conflicts</summary>\n\n```diff\n%s\n```\n</details>\n\n' "$(git -C "$dir" diff | sed -n 1,200p)"
   else
     files=$(sed -n 's|^diff --git a/\(.*\) b/.*|\1|p' "$file")
     printf 'Files the patch changes:\n\n%s\n\n' "$(sed 's/.*/- `&`/' <<< "$files")"
   fi
   printf 'Upstream commits since %s that touch these files:\n\n' "$3"
   mapfile -t paths <<< "$files"
-  git -C "$dir" log --format="- [%h]($REPO/commit/%H) %s" "refs/tags/$3..HEAD" -- "${paths[@]}" | head -n 20
+  git -C "$dir" log -n 20 --format="- [%h]($REPO/commit/%H) %s" "refs/tags/$3..HEAD" -- "${paths[@]}"
   printf '\n'
 }
 
