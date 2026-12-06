@@ -68,7 +68,7 @@ Kuraka-Adds-Es: Los tickets se numeran desde 1 (los existentes se renumeran en o
  create mode 100644 internal/migrations/kuraka_tickets_test.go
 
 diff --git a/cmd/conversation.go b/cmd/conversation.go
-index d1ed95c2..08b01ac3 100644
+index 5de6c137..3b48b0ba 100644
 --- a/cmd/conversation.go
 +++ b/cmd/conversation.go
 @@ -78,8 +78,9 @@ type createConversationRequest struct {
@@ -159,7 +159,7 @@ index d1ed95c2..08b01ac3 100644
  	case !errors.Is(err, sql.ErrNoRows):
  		return sendErrorEnvelope(r, err)
  	}
-@@ -1193,13 +1207,14 @@ func localPhoneNumber(app *App, phone, dialCode string) (string, error) {
+@@ -1200,13 +1214,14 @@ func localPhoneNumber(app *App, phone, dialCode string) (string, error) {
  	return local, nil
  }
  
@@ -297,7 +297,7 @@ index 00000000..cb010021
 +	}
 +}
 diff --git a/frontend/apps/main/src/api/index.js b/frontend/apps/main/src/api/index.js
-index 597a7a82..7462b880 100644
+index 0d751e6a..0569ec48 100644
 --- a/frontend/apps/main/src/api/index.js
 +++ b/frontend/apps/main/src/api/index.js
 @@ -353,7 +353,7 @@ const sendMessage = (uuid, data) =>
@@ -308,7 +308,7 @@ index 597a7a82..7462b880 100644
 +const getConversation = (ticket) => http.get(`/api/v1/conversations/${encodeURIComponent(ticket)}`, { abortOnRoute: true })
  const getConversationTranscript = (uuid) =>
    http.get(`/api/v1/conversations/${uuid}/transcript`, { responseType: 'blob' })
- const getContactPageVisits = (uuid) => http.get(`/api/v1/conversations/${uuid}/page-visits`, { abortOnRoute: true })
+ const getTranscriptTemplate = () =>
 diff --git a/frontend/apps/main/src/components/editor/ConversationReferenceList.vue b/frontend/apps/main/src/components/editor/ConversationReferenceList.vue
 index c199d358..7585f5f3 100644
 --- a/frontend/apps/main/src/components/editor/ConversationReferenceList.vue
@@ -659,10 +659,10 @@ index 83a75c65..1fb4cc1e 100644
    }
  
 diff --git a/frontend/apps/main/src/features/conversation/Conversation.vue b/frontend/apps/main/src/features/conversation/Conversation.vue
-index 8399e949..c08aa3c7 100644
+index a9304ca9..4b40b417 100644
 --- a/frontend/apps/main/src/features/conversation/Conversation.vue
 +++ b/frontend/apps/main/src/features/conversation/Conversation.vue
-@@ -148,7 +148,7 @@ const canCompose = computed(
+@@ -162,7 +162,7 @@ const canCompose = computed(
  // Each detail route is `<list route name>-conversation`.
  const goBackToList = () => {
    const listName = String(route.name).replace(/-conversation$/, '')
@@ -672,10 +672,10 @@ index 8399e949..c08aa3c7 100644
    if (window.history.state?.back?.split('?')[0] === target.path) router.back()
    else router.push(target)
 diff --git a/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue b/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
-index 92f2a410..498ff379 100644
+index 15695f26..53372143 100644
 --- a/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
 +++ b/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
-@@ -333,13 +333,14 @@ watch([selectedContact, inboxId], async ([contact, inbox]) => {
+@@ -336,13 +336,14 @@ watch([selectedContact, inboxId], async ([contact, inbox]) => {
    }
  })
  
@@ -693,7 +693,7 @@ index 92f2a410..498ff379 100644
  
  const hasContact = computed(() => {
    if (selectedContact.value) return true
-@@ -399,7 +400,8 @@ const createConversation = async () => {
+@@ -402,7 +403,8 @@ const createConversation = async () => {
        variant: 'destructive',
        description: err.message
      })
@@ -762,7 +762,7 @@ index 68a7b37e..aaadd04a 100644
    isConversation.value ? props.item.reference_number : props.item.conversation_reference_number
  )
 diff --git a/frontend/apps/main/src/features/search/searchFilters.js b/frontend/apps/main/src/features/search/searchFilters.js
-index 7354e463..c7c42ca2 100644
+index 8af5f4b7..9ae95313 100644
 --- a/frontend/apps/main/src/features/search/searchFilters.js
 +++ b/frontend/apps/main/src/features/search/searchFilters.js
 @@ -2,6 +2,8 @@ export const FILTER_KEYS = ['status', 'priority', 'inbox', 'assignee', 'team', '
@@ -775,7 +775,7 @@ index 7354e463..c7c42ca2 100644
    status: '',
    priority: '',
 diff --git a/frontend/apps/main/src/features/search/searchFilters.test.js b/frontend/apps/main/src/features/search/searchFilters.test.js
-index 0def0d42..e01371c0 100644
+index 8cfa4be4..3e486a60 100644
 --- a/frontend/apps/main/src/features/search/searchFilters.test.js
 +++ b/frontend/apps/main/src/features/search/searchFilters.test.js
 @@ -4,6 +4,7 @@ import {
@@ -784,10 +784,10 @@ index 0def0d42..e01371c0 100644
    hasActiveFilters,
 +  isTicketSearch,
    toFiltersJSON,
+   toggleFilter,
    UNASSIGNED
- } from './searchFilters'
-@@ -57,3 +58,13 @@ describe('searchFilters', () => {
-     expect(toFiltersJSON(emptyFilters())).toBe('')
+@@ -66,3 +67,13 @@ describe('searchFilters', () => {
+     expect(toggleFilter(emptyFilters(), 'team', '').team).toBe('')
    })
  })
 +
@@ -832,7 +832,7 @@ index c44d871d..aedb56fd 100644
                  component: () => import('@main/views/conversation/ConversationDetailView.vue'),
                  props: true,
 diff --git a/frontend/apps/main/src/stores/conversation.js b/frontend/apps/main/src/stores/conversation.js
-index 7a2b0024..5ccc2224 100644
+index fcad7561..6349c786 100644
 --- a/frontend/apps/main/src/stores/conversation.js
 +++ b/frontend/apps/main/src/stores/conversation.js
 @@ -40,7 +40,9 @@ export const useConversationStore = defineStore('conversation', () => {
@@ -846,7 +846,7 @@ index 7a2b0024..5ccc2224 100644
  
    const selectedUUIDs = ref(new Set())
    const readStates = new Map()
-@@ -562,24 +564,32 @@ export const useConversationStore = defineStore('conversation', () => {
+@@ -561,24 +563,32 @@ export const useConversationStore = defineStore('conversation', () => {
      if (conv.assignee?.id > 0) usersStore.upsertUsers([conv.assignee])
    }
  
@@ -890,7 +890,7 @@ index 7a2b0024..5ccc2224 100644
        emitter.emit(EMITTER_EVENTS.SHOW_TOAST, {
          variant: 'destructive',
 diff --git a/frontend/apps/main/src/stores/conversation.test.js b/frontend/apps/main/src/stores/conversation.test.js
-index a78fbe2a..689100ef 100644
+index 27bc7baa..cf247df3 100644
 --- a/frontend/apps/main/src/stores/conversation.test.js
 +++ b/frontend/apps/main/src/stores/conversation.test.js
 @@ -13,7 +13,8 @@ const { api } = vi.hoisted(() => ({ api: {
@@ -920,7 +920,7 @@ index a78fbe2a..689100ef 100644
    store.messages.data.addMessages('conversation-a', [oldMessage], 1, 1)
    store.conversations.data = [{ uuid: 'conversation-a', unread_message_count: 2, last_message_at: reply.created_at }]
    return store
-@@ -65,9 +67,10 @@ describe('conversation assignees', () => {
+@@ -205,9 +207,10 @@ describe('conversation assignees', () => {
    it('loads the assignee when opening a conversation directly', async () => {
      const store = useConversationStore()
      const users = useUsersStore()
@@ -1138,11 +1138,11 @@ index 78cd9106..8cd7cc63 100644
  </script>
  
 diff --git a/frontend/apps/main/src/views/search/SearchView.vue b/frontend/apps/main/src/views/search/SearchView.vue
-index a4e4bded..f4773d45 100644
+index 92039e46..7ce1a1f2 100644
 --- a/frontend/apps/main/src/views/search/SearchView.vue
 +++ b/frontend/apps/main/src/views/search/SearchView.vue
-@@ -38,7 +38,7 @@
-             @clear-filters="filters = emptyFilters()"
+@@ -36,7 +36,7 @@
+             @change-page="changePage"
            />
            <p
 -            v-else-if="term.length < MIN_SEARCH_LENGTH"
@@ -1150,10 +1150,10 @@ index a4e4bded..f4773d45 100644
              class="py-16 text-center text-sm text-muted-foreground"
            >
              {{ $t('search.minQueryLength', { length: MIN_SEARCH_LENGTH }) }}
-@@ -62,12 +62,14 @@ import {
-   emptyFilters,
+@@ -58,12 +58,14 @@ import SearchFilters from '@main/features/search/SearchFilters.vue'
+ import SearchResults from '@main/features/search/SearchResults.vue'
+ import {
    filtersFromQuery,
-   hasActiveFilters,
 +  isTicketSearch,
    queryFromFilters,
    toFiltersJSON
@@ -1165,7 +1165,7 @@ index a4e4bded..f4773d45 100644
  const DEBOUNCE_DELAY = 300
  const DEFAULT_PER_PAGE = 30
  const DEFAULT_SORT = 'newest'
-@@ -136,7 +138,7 @@ const reset = () => {
+@@ -132,7 +134,7 @@ const reset = () => {
  }
  
  const search = async () => {
@@ -1174,7 +1174,7 @@ index a4e4bded..f4773d45 100644
      reset()
      return
    }
-@@ -147,13 +149,17 @@ const search = async () => {
+@@ -143,13 +145,17 @@ const search = async () => {
    const requestId = ++searchRequestId
    try {
      const perPage = Object.fromEntries(TABS.map((type) => [type, results.value[type].per_page]))
@@ -1195,7 +1195,7 @@ index a4e4bded..f4773d45 100644
      )
      for (const type of TABS) {
        if (results.value[type].has_more) {
-@@ -175,6 +181,7 @@ const search = async () => {
+@@ -171,6 +177,7 @@ const search = async () => {
  const scrollRef = ref(null)
  
  const fetchPage = async (type, page, perPage) => {
@@ -1203,7 +1203,7 @@ index a4e4bded..f4773d45 100644
    if (perPage !== results.value[type].per_page) {
      cursorsByPage[type] = new Map([[1, '']])
    }
-@@ -239,7 +246,7 @@ const debouncedSearch = () => {
+@@ -235,7 +242,7 @@ const debouncedSearch = () => {
  
  watch(term, (value) => {
    syncRoute()
@@ -1212,7 +1212,7 @@ index a4e4bded..f4773d45 100644
      debouncedSearch()
    } else {
      clearTimeout(debounceTimer)
-@@ -249,12 +256,12 @@ watch(term, (value) => {
+@@ -245,12 +252,12 @@ watch(term, (value) => {
  
  watch(filters, () => {
    syncRoute()
@@ -1228,10 +1228,10 @@ index a4e4bded..f4773d45 100644
  onMounted(() => inputRef.value?.input?.$el?.focus?.())
  
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index 0e5b2ec7..d2e65aa3 100644
+index 91e6a15a..5c91ad73 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -1756,6 +1756,7 @@
+@@ -1773,6 +1773,7 @@
    "role.select": "Select roles",
    "search.adjustSearchTerms": "Try adjusting your search terms or filters.",
    "search.minQueryLength": "Please enter at least {length} characters to search.",
@@ -1240,10 +1240,10 @@ index 0e5b2ec7..d2e65aa3 100644
    "setup.completeYourSetup": "Complete your setup",
    "setup.createFirstInbox": "Create your first inbox",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index ebb3af3f..f9857004 100644
+index 735b3bb8..f3ac6a9a 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -1885,6 +1885,7 @@
+@@ -1882,6 +1882,7 @@
    "report.sla.cardTitle": "Cumplimiento de SLA",
    "report.tags.cardTitle": "Distribución de etiquetas",
    "search.minQueryLength": "Ingresa al menos {length} caracteres para buscar.",
@@ -1252,7 +1252,7 @@ index ebb3af3f..f9857004 100644
    "shortcuts.nextConversation": "Conversación siguiente",
    "shortcuts.openCommandBar": "Abrir barra de comandos",
 diff --git a/internal/conversation/conversation.go b/internal/conversation/conversation.go
-index ecafb3a6..50ed6442 100644
+index 15f96974..4482c7f5 100644
 --- a/internal/conversation/conversation.go
 +++ b/internal/conversation/conversation.go
 @@ -71,7 +71,7 @@ const (
@@ -1291,7 +1291,7 @@ index ecafb3a6..50ed6442 100644
  	// onTeamAssigned is called after a conversation is assigned to a team, for instant auto assignment.
  	onTeamAssigned             func(teamID int)
  	csatStore                  csatStore
-@@ -490,7 +490,7 @@ func (c *Manager) CreateConversation(contactID, inboxID int, lastMessage string,
+@@ -492,7 +492,7 @@ func (c *Manager) CreateConversation(contactID, inboxID int, lastMessage string,
  	return id, uuid, nil
  }
  
@@ -1300,7 +1300,7 @@ index ecafb3a6..50ed6442 100644
  func (c *Manager) GetConversation(id int, uuid, refNum string) (models.Conversation, error) {
  	var conversation models.Conversation
  	var uuidParam any
-@@ -1410,12 +1410,13 @@ func (m *Manager) NotifyAssignment(userIDs []int, conversation models.Conversati
+@@ -1444,12 +1444,13 @@ func (m *Manager) NotifyAssignment(userIDs []int, conversation models.Conversati
  	})
  
  	if _, err := m.dispatcher.Send(nmodels.Notification{
@@ -1320,7 +1320,7 @@ index ecafb3a6..50ed6442 100644
  	}); err != nil {
  		return fmt.Errorf("sending assignment notification: %w", err)
  	}
-@@ -1529,14 +1530,15 @@ func (m *Manager) sendReplyNotification(conversation models.Conversation, messag
+@@ -1563,14 +1564,15 @@ func (m *Manager) sendReplyNotification(conversation models.Conversation, messag
  	}
  
  	if _, err := m.dispatcher.Send(nmodels.Notification{
@@ -1344,7 +1344,7 @@ index ecafb3a6..50ed6442 100644
  	}); err != nil {
  		m.lo.Error("error sending reply notification", "type", group.nType, "error", err)
  	}
-@@ -1608,17 +1610,18 @@ func (m *Manager) NotifyMention(conversationUUID string, message models.Message,
+@@ -1642,17 +1644,18 @@ func (m *Manager) NotifyMention(conversationUUID string, message models.Message,
  	}
  
  	if _, err := m.dispatcher.Send(nmodels.Notification{
@@ -1374,7 +1374,7 @@ index ecafb3a6..50ed6442 100644
  	}); err != nil {
  		m.lo.Error("error sending mention notification", "error", err)
  	}
-@@ -1807,12 +1810,13 @@ func (m *Manager) notifyAutomation(subject, message string, entries []string, co
+@@ -1869,12 +1872,13 @@ func (m *Manager) notifyAutomation(subject, message string, entries []string, co
  	})
  
  	if _, err := m.dispatcher.Send(nmodels.Notification{
@@ -1395,10 +1395,10 @@ index ecafb3a6..50ed6442 100644
  		return fmt.Errorf("sending automation notification: %w", err)
  	}
 diff --git a/internal/conversation/models/models.go b/internal/conversation/models/models.go
-index 34b0d177..62c1c497 100644
+index a4d0be63..19a2137c 100644
 --- a/internal/conversation/models/models.go
 +++ b/internal/conversation/models/models.go
-@@ -269,14 +269,15 @@ func (c *ConversationContact) FullName() string {
+@@ -271,14 +271,15 @@ func (c *ConversationContact) FullName() string {
  }
  
  type PreviousConversation struct {
@@ -1436,10 +1436,10 @@ index b9f20ced..e85c6349 100644
  				if !strings.Contains(email.Content, want) {
  					t.Errorf("automation email missing %q", want)
 diff --git a/internal/conversation/queries.sql b/internal/conversation/queries.sql
-index a73c649d..2269f5a7 100644
+index 0039ff9e..5f45e275 100644
 --- a/internal/conversation/queries.sql
 +++ b/internal/conversation/queries.sql
-@@ -364,6 +364,7 @@ SELECT
+@@ -379,6 +379,7 @@ SELECT
      c.created_at,
      c.updated_at,
      c.uuid,
@@ -1761,7 +1761,7 @@ index e942589c..ea79068c 100644
  LEFT JOIN users u ON u.id = n.actor_id
  LEFT JOIN conversations c ON c.id = n.conversation_id
 diff --git a/internal/search/queries.sql b/internal/search/queries.sql
-index 40a8dc08..2a0be870 100644
+index 539d8aed..27454bd0 100644
 --- a/internal/search/queries.sql
 +++ b/internal/search/queries.sql
 @@ -9,7 +9,7 @@ WITH matched_conversations AS (
@@ -1771,13 +1771,13 @@ index 40a8dc08..2a0be870 100644
 -    WHERE users.email ILIKE $10 ESCAPE '\'
 +    WHERE length($1) >= 3 AND users.email ILIKE $10 ESCAPE '\'
  )
- SELECT
-     conversations.id,
+ SELECT conversations.id
+ FROM conversations
 diff --git a/internal/sla/sla.go b/internal/sla/sla.go
-index 5b51fbab..f9c6b273 100644
+index f8041768..fdb44672 100644
 --- a/internal/sla/sla.go
 +++ b/internal/sla/sla.go
-@@ -763,12 +763,13 @@ func (m *Manager) SendNotification(scheduledNotification models.ScheduledSLANoti
+@@ -766,12 +766,13 @@ func (m *Manager) SendNotification(scheduledNotification models.ScheduledSLANoti
  		}
  
  		if _, err := m.dispatcher.Send(nmodels.Notification{
@@ -1811,7 +1811,7 @@ index f020d9c2..9e2f60e2 100644
  			}
  			if strings.Contains(body, ".Message.Content") && !strings.Contains(got, "Latest &lt;reply&gt;") {
 diff --git a/schema.sql b/schema.sql
-index 771bdeb8..fd12b76f 100644
+index 2f2cbdb5..c03c7d96 100644
 --- a/schema.sql
 +++ b/schema.sql
 @@ -37,7 +37,7 @@ DROP TYPE IF EXISTS "webhook_event" CASCADE; CREATE TYPE webhook_event AS ENUM (
@@ -1823,7 +1823,7 @@ index 771bdeb8..fd12b76f 100644
  
  -- Function to generate reference number for conversations with optional prefix.
  CREATE OR REPLACE FUNCTION generate_reference_number(prefix TEXT)
-@@ -1192,7 +1192,7 @@ VALUES('email_notification'::template_type, '
+@@ -1201,7 +1201,7 @@ VALUES('email_notification'::template_type, '
  </div>
  
  <p>
@@ -1832,7 +1832,7 @@ index 771bdeb8..fd12b76f 100644
  </p>
  
  <div>
-@@ -1219,7 +1219,7 @@ VALUES('email_notification'::template_type, '
+@@ -1228,7 +1228,7 @@ VALUES('email_notification'::template_type, '
  </blockquote>
  
  <p>
@@ -1841,7 +1841,7 @@ index 771bdeb8..fd12b76f 100644
  </p>
  
  <div>
-@@ -1246,7 +1246,7 @@ VALUES('email_notification'::template_type, '
+@@ -1255,7 +1255,7 @@ VALUES('email_notification'::template_type, '
  </blockquote>
  
  <p>
@@ -1850,7 +1850,7 @@ index 771bdeb8..fd12b76f 100644
  </p>
  
  <div>
-@@ -1273,7 +1273,7 @@ VALUES('email_notification'::template_type, '
+@@ -1282,7 +1282,7 @@ VALUES('email_notification'::template_type, '
  </blockquote>
  
  <p>
@@ -1859,7 +1859,7 @@ index 771bdeb8..fd12b76f 100644
  </p>
  
  <div>
-@@ -1300,7 +1300,7 @@ VALUES (
+@@ -1309,7 +1309,7 @@ VALUES (
  </p>
  
  <p>
@@ -1868,7 +1868,7 @@ index 771bdeb8..fd12b76f 100644
  </p>
  
  
-@@ -1333,7 +1333,7 @@ VALUES (
+@@ -1342,7 +1342,7 @@ VALUES (
  </p>
  
  <p>
@@ -1877,7 +1877,7 @@ index 771bdeb8..fd12b76f 100644
  </p>
  
  
-@@ -1363,7 +1363,7 @@ VALUES (
+@@ -1372,7 +1372,7 @@ VALUES (
  </blockquote>
  
  <p>

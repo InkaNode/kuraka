@@ -34,6 +34,6 @@ fix-livechat-hide-ended-chats-from-continue-and-reopen-them.patch
 feat-inboxes-Messenger-and-Instagram-channels.patch
 feat-automations-unassign-agent-action.patch
 feat-inboxes-group-inboxes-by-client-domain-with-channel-ico.patch
--feat-conversation-ticket-numbers-from-1-in-links-and-the-lis.patch
+feat-conversation-ticket-numbers-from-1-in-links-and-the-lis.patch
 -feat-whatsapp-free-text-in-new-conversations.patch
 -feat-whatsapp-formatting-toolbar-for-WhatsApp-messages.patch
