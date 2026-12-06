@@ -28,7 +28,7 @@ feat-teams-keep-the-assigned-agent-when-the-team-changes.patch
 feat-install-default-business-hours-08-00-to-17-00-set-in-Ge.patch
 feat-livechat-close-chats-after-visitor-inactivity.patch
 feat-livechat-check-agents-and-business-hours-Waiting-status.patch
--fix-livechat-ask-for-an-email-when-nobody-can-take-the-chat.patch
+fix-livechat-ask-for-an-email-when-nobody-can-take-the-chat.patch
 -feat-teams-assign-instantly-and-set-how-often-to-check-pendi.patch
 -fix-livechat-hide-ended-chats-from-continue-and-reopen-them.patch
 -feat-inboxes-Messenger-and-Instagram-channels.patch

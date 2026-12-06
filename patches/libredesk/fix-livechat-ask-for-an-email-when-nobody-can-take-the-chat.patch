@@ -19,10 +19,10 @@ Kuraka-Missing-Es: Los chats en espera pueden llegar sin correo, y el modo solo 
  4 files changed, 46 insertions(+), 3 deletions(-)
 
 diff --git a/cmd/chat.go b/cmd/chat.go
-index 174eaa41..656c8932 100644
+index 74520d7d..4ce693b5 100644
 --- a/cmd/chat.go
 +++ b/cmd/chat.go
-@@ -231,6 +231,11 @@ func handleChatInit(r *fastglue.Request) error {
+@@ -234,6 +234,11 @@ func handleChatInit(r *fastglue.Request) error {
  
  	// Check if user is already authenticated (has session token).
  	contactID, _ = getWidgetContactID(r)
