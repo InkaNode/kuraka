@@ -36,10 +36,10 @@ Kuraka-Missing-Es: Los chats en vivo siempre se abren como conversaciones normal
  create mode 100644 internal/kuraka/livechat.go
 
 diff --git a/cmd/chat.go b/cmd/chat.go
-index 0ff19850..174eaa41 100644
+index e4ce8155..74520d7d 100644
 --- a/cmd/chat.go
 +++ b/cmd/chat.go
-@@ -223,6 +223,12 @@ func handleChatInit(r *fastglue.Request) error {
+@@ -226,6 +226,12 @@ func handleChatInit(r *fastglue.Request) error {
  		return handleWidgetCampaignReply(r, req, inbox, initialConfig)
  	}
  
@@ -52,7 +52,7 @@ index 0ff19850..174eaa41 100644
  	// Check if user is already authenticated (has session token).
  	contactID, _ = getWidgetContactID(r)
  	if contactID > 0 {
-@@ -292,6 +298,7 @@ func handleChatInit(r *fastglue.Request) error {
+@@ -295,6 +301,7 @@ func handleChatInit(r *fastglue.Request) error {
  		app.lo.Error("error inserting initial message", "conversation_uuid", conversationUUID, "error", err)
  		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, app.i18n.T("globals.messages.errorSendingMessage"), nil, envelope.GeneralError)
  	}
@@ -402,10 +402,10 @@ index 95794332..8efb5351 100644
      await props.submitForm(values)
    },
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index a3b15994..0224fd99 100644
+index 116b02da..6da75a11 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -1583,6 +1583,7 @@
+@@ -1601,6 +1601,7 @@
    "kuraka.inboxesManagedInKuraka": "Kuraka creates and manages your mail inboxes. Change them in Kuraka; edits here can stop mail from arriving.",
    "kuraka.layoutGroups": "Groups",
    "kuraka.layoutList": "List",
@@ -413,7 +413,7 @@ index a3b15994..0224fd99 100644
    "kuraka.onlyInbox": "This is your only inbox. To add another one, connect it from Kuraka.",
    "kuraka.selectConditionTag": "Select the tag for the condition",
    "kuraka.showAll": "Show all",
-@@ -1894,6 +1895,7 @@
+@@ -1911,6 +1912,7 @@
    "widget.menu.waitForAgent": "Wait for an agent",
    "widget.ipBlocked": "Access denied",
    "widget.newCampaign": "New proactive message",
@@ -422,10 +422,10 @@ index a3b15994..0224fd99 100644
    "widget.prechatForm.continueToHuman": "Continue to a human",
    "widget.prechatForm.startChat": "Start chat",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index 2b3276e4..310933c4 100644
+index d79c7d03..5c51847b 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -849,6 +849,7 @@
+@@ -848,6 +848,7 @@
    "kuraka.inboxesManagedInKuraka": "Kuraka crea y administra tus buzones de correo. Cámbialos desde Kuraka; un cambio aquí puede hacer que el correo deje de llegar.",
    "kuraka.layoutGroups": "Grupos",
    "kuraka.layoutList": "Lista",
@@ -433,7 +433,7 @@ index 2b3276e4..310933c4 100644
    "kuraka.onlyInbox": "Este es tu único buzón. Para agregar otro, conéctalo desde Kuraka.",
    "kuraka.selectConditionTag": "Elige la etiqueta de la condición",
    "kuraka.showAll": "Mostrar todo",
-@@ -1907,6 +1908,7 @@
+@@ -1904,6 +1905,7 @@
    "widget.menu.talkToAgent": "Hablar con un agente",
    "widget.menu.waitForAgent": "Esperar a un agente",
    "widget.newCampaign": "Nuevo mensaje proactivo",
@@ -442,10 +442,10 @@ index 2b3276e4..310933c4 100644
    "widget.prechatForm.continueToHuman": "Hablar con un agente",
    "widget.replyTeam": "Dirigir respuestas al equipo",
 diff --git a/internal/conversation/conversation.go b/internal/conversation/conversation.go
-index 4501854f..ece67d0f 100644
+index 86db4fc4..833602f9 100644
 --- a/internal/conversation/conversation.go
 +++ b/internal/conversation/conversation.go
-@@ -904,6 +904,7 @@ func (c *Manager) ClaimUnassignedConversation(uuid string, assigneeID, expectedT
+@@ -938,6 +938,7 @@ func (c *Manager) ClaimUnassignedConversation(uuid string, assigneeID, expectedT
  
  // afterUserAssignedHooks runs the side-effects shared by every user-assignment path.
  func (c *Manager) afterUserAssignedHooks(uuid string, assigneeID int, actor umodels.User, previousValues map[string]string) error {
@@ -495,10 +495,10 @@ index d8498036..3048d58c 100644
  func (c *Manager) TagAddedAt(conversationID int, tag string) (time.Time, error) {
  	var addedAt time.Time
 diff --git a/internal/conversation/message.go b/internal/conversation/message.go
-index 1bb960ae..705e92ed 100644
+index 2f23a574..2715437d 100644
 --- a/internal/conversation/message.go
 +++ b/internal/conversation/message.go
-@@ -856,6 +856,8 @@ func (m *Manager) AfterMessageInsert(message *models.Message, inlineUUIDs []stri
+@@ -830,6 +830,8 @@ func (m *Manager) AfterMessageInsert(message *models.Message, inlineUUIDs []stri
  		m.BroadcastNewMessage(message, convItem, lastMessage)
  	}
  
@@ -508,10 +508,10 @@ index 1bb960ae..705e92ed 100644
  	refetchedMessage, err := m.GetMessage(message.UUID)
  	if err != nil {
 diff --git a/internal/conversation/queries.sql b/internal/conversation/queries.sql
-index 01b1579c..575586a8 100644
+index b0e3240e..0f54e022 100644
 --- a/internal/conversation/queries.sql
 +++ b/internal/conversation/queries.sql
-@@ -857,7 +857,7 @@ SET
+@@ -883,7 +883,7 @@ SET
  WHERE 
    uuid = $1
    AND status_id IN (

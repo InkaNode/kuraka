@@ -22,10 +22,10 @@ Kuraka-Adds-Es: Las automatizaciones y las macros pueden quitar el agente asigna
  i18n/en-US.json                               |   1 +
  i18n/es-ES.json                               |   1 +
  internal/automation/models/models.go          |   2 +
- internal/conversation/conversation.go         |  36 +++--
+ internal/conversation/conversation.go         |  34 +++--
  internal/conversation/queries.sql             |  15 +-
  internal/conversation/unassign_test.go        | 133 ++++++++++++++++++
- 13 files changed, 200 insertions(+), 22 deletions(-)
+ 13 files changed, 199 insertions(+), 21 deletions(-)
  create mode 100644 internal/conversation/unassign_test.go
 
 diff --git a/cmd/macro.go b/cmd/macro.go
@@ -204,10 +204,10 @@ index abe402a1..fa7d69bc 100644
      if (action.type === 'notify') {
        if (!action.subject?.trim() || !action.message?.trim() || !action.recipients?.length) {
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index c80764f4..ff981140 100644
+index da7825d2..bf2b46eb 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -1624,6 +1624,7 @@
+@@ -1642,6 +1642,7 @@
    "kuraka.teamWeight": "Weight",
    "kuraka.teamWeightHelp": "When agents sort their team inboxes by weight, higher weights go first. Teams with the same weight stay together.",
    "kuraka.teamWeightRange": "Weight must be a whole number from 0 to 1000.",
@@ -216,10 +216,10 @@ index c80764f4..ff981140 100644
    "macro.actionNotAllowed": "{name} action not allowed",
    "macro.actionType": "Action type",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index 3dd276c3..bc8dda7a 100644
+index f962cccb..d106828a 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -890,6 +890,7 @@
+@@ -889,6 +889,7 @@
    "kuraka.teamWeight": "Peso",
    "kuraka.teamWeightHelp": "Cuando los agentes ordenan sus bandejas de equipo por peso, los pesos más altos van primero. Los equipos con el mismo peso quedan juntos.",
    "kuraka.teamWeightRange": "El peso debe ser un número entero de 0 a 1000.",
@@ -248,10 +248,10 @@ index 223163de..b960b8eb 100644
  	ActionSetPriority:     authzModels.PermConversationsUpdatePriority,
  	ActionSendPrivateNote: authzModels.PermMessagesWritePrivate,
 diff --git a/internal/conversation/conversation.go b/internal/conversation/conversation.go
-index f71d831d..ecafb3a6 100644
+index d048ffb7..15f96974 100644
 --- a/internal/conversation/conversation.go
 +++ b/internal/conversation/conversation.go
-@@ -1661,8 +1661,8 @@ func (m *Manager) ApplySLA(conversation models.Conversation, policyID int, actor
+@@ -1723,8 +1723,8 @@ func (m *Manager) ApplySLA(conversation models.Conversation, policyID int, actor
  // ApplyAction applies an action to a conversation, this can be called from multiple packages across the app to perform actions on conversations.
  // all actions are executed on behalf of the provided user if the user is not provided, system user is used.
  func (m *Manager) ApplyAction(action amodels.RuleAction, conv models.Conversation, user umodels.User) error {
@@ -262,7 +262,7 @@ index f71d831d..ecafb3a6 100644
  		m.lo.Warn("empty value for action", "type", action.Type, "conversation_uuid", conv.UUID)
  		return fmt.Errorf("empty value for action %s", action.Type)
  	}
-@@ -1695,6 +1695,8 @@ func (m *Manager) ApplyAction(action amodels.RuleAction, conv models.Conversatio
+@@ -1757,6 +1757,8 @@ func (m *Manager) ApplyAction(action amodels.RuleAction, conv models.Conversatio
  			return fmt.Errorf("invalid agent ID %q: %w", action.Value[0], err)
  		}
  		return m.UpdateConversationUserAssignee(conv.UUID, agentID, user)
@@ -271,7 +271,7 @@ index f71d831d..ecafb3a6 100644
  	case amodels.ActionSetPriority:
  		priorityID, err := strconv.Atoi(action.Value[0])
  		if err != nil {
-@@ -1905,15 +1907,10 @@ func (m *Manager) resolveNotifyRecipients(entries []string, conv models.Conversa
+@@ -1970,15 +1972,10 @@ func (m *Manager) resolveNotifyRecipients(entries []string, conv models.Conversa
  
  // UnassignConversationUser removes the assigned user and records the removal activity.
  func (m *Manager) UnassignConversationUser(uuid string, actor umodels.User) error {
@@ -288,7 +288,7 @@ index f71d831d..ecafb3a6 100644
  
  	if previousAssigneeID > 0 {
  		if err := m.RecordAssigneeUserRemoval(uuid, previousAssigneeID, actor); err != nil {
-@@ -1923,12 +1920,25 @@ func (m *Manager) UnassignConversationUser(uuid string, actor umodels.User) erro
+@@ -1988,15 +1985,28 @@ func (m *Manager) UnassignConversationUser(uuid string, actor umodels.User) erro
  	return nil
  }
  
@@ -315,31 +315,17 @@ index f71d831d..ecafb3a6 100644
 -		return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.errorUpdatingConversation"), nil)
 +		return 0, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.errorUpdatingConversation"), nil)
  	}
- 
- 	// Trigger webhook for conversation unassigned from user.
-@@ -1954,7 +1964,7 @@ func (m *Manager) RemoveConversationAssignee(uuid, typ string, actor umodels.Use
- 	next, nextErr := m.GetConversationListItem(uuid)
- 	if nextErr != nil {
- 		m.lo.Error("error fetching conversation list item for unassign broadcast", "uuid", uuid, "error", nextErr)
--		return nil
-+		return previousAssigneeID, nil
- 	}
- 	var prevPtr *models.ConversationListItem
- 	if prevErr == nil {
-@@ -1962,7 +1972,7 @@ func (m *Manager) RemoveConversationAssignee(uuid, typ string, actor umodels.Use
- 	}
- 	m.BroadcastConvReassignment(prevPtr, &next)
- 
+ 	m.afterAssigneeRemoved(uuid, typ, actor, prev, prevErr)
 -	return nil
 +	return previousAssigneeID, nil
  }
  
- // SendCSATReply sends a CSAT reply message to a conversation. No-op if one was already sent.
+ // afterAssigneeRemoved fires the webhook and broadcasts that follow a removed assignee, given the conversation's prior list item.
 diff --git a/internal/conversation/queries.sql b/internal/conversation/queries.sql
-index 575586a8..a73c649d 100644
+index 0f54e022..0039ff9e 100644
 --- a/internal/conversation/queries.sql
 +++ b/internal/conversation/queries.sql
-@@ -589,6 +589,7 @@ claimed AS (
+@@ -609,6 +609,7 @@ claimed AS (
      SET assigned_user_id = $2,
      updated_at = NOW()
      WHERE uuid = $1 AND assigned_user_id IS NULL AND assigned_team_id = $3
@@ -347,17 +333,18 @@ index 575586a8..a73c649d 100644
      AND EXISTS (SELECT 1 FROM assignee)
      RETURNING id
  )
-@@ -743,7 +744,9 @@ SELECT
+@@ -763,8 +764,10 @@ SELECT
      inb.name as inbox_name
  FROM conversations c
      JOIN inboxes inb ON c.inbox_id = inb.id 
 +    LEFT JOIN conversation_statuses s ON s.id = c.status_id
- WHERE assigned_user_id IS NULL AND assigned_team_id IS NOT NULL
-+    AND s.category IS DISTINCT FROM 'resolved'
+ WHERE c.assigned_user_id IS NULL
+   AND c.assigned_team_id IN (SELECT id FROM teams WHERE conversation_assignment_type = 'Round robin')
++  AND s.category IS DISTINCT FROM 'resolved'
  ORDER BY c.created_at ASC;
  
  -- name: add-conversation-tags
-@@ -832,12 +835,20 @@ FROM old WHERE conversations.id = $1
+@@ -858,12 +861,20 @@ FROM old WHERE conversations.id = $1
  RETURNING old.is_first AS is_first_reply;
  
  -- name: remove-conversation-assignee
@@ -379,7 +366,7 @@ index 575586a8..a73c649d 100644
 +RETURNING previous.assignee_id;
  
  -- name: re-open-conversation
- -- Open conversation if it is not already open and unset the assigned user if they are away and reassigning.
+ -- Open conversation if it is not already open and unset the assigned user if they are away and reassigning, disabled or deleted.
 diff --git a/internal/conversation/unassign_test.go b/internal/conversation/unassign_test.go
 new file mode 100644
 index 00000000..6875c7b6

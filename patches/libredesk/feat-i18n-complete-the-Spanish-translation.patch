@@ -16,10 +16,10 @@ Kuraka-Missing-Es: Muchas pantallas de Libredesk muestran textos en inglés aunq
  1 file changed, 837 insertions(+), 3 deletions(-)
 
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index 8f827d94..abdaaf5b 100644
+index 16daffb5..1c35014b 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -59,9 +59,9 @@
+@@ -56,9 +56,9 @@
    "admin.ai.positiveNumber": "Ingresa un número entero mayor que 0.",
    "admin.ai.toolsHelp": "Las herramientas permiten que el asistente llame a sus propias APIs para obtener o actualizar datos mientras responde. Una herramienta es compartida entre todos los asistentes a los que se les concede acceso a ella, y el modelo decide cuándo llamarlo desde el nombre y la descripción, así que manténgalos precisos.",
    "admin.ai.vision": "El modelo soporta entrada de imagen",
@@ -31,7 +31,7 @@ index 8f827d94..abdaaf5b 100644
    "admin.automation.contactName": "Nombre del contacto",
    "admin.automation.contactPhone": "Teléfono del contacto",
    "admin.automation.conversationCustomAttributes": "Campos personalizados de la conversación",
-@@ -1056,5 +1056,839 @@
+@@ -1024,5 +1024,839 @@
    "status.clearIcon": "Quitar ícono",
    "status.imageOnly": "Elige un archivo de imagen.",
    "status.invalidDisplayName": "Usa hasta 50 caracteres sin caracteres de control.",

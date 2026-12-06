@@ -507,10 +507,10 @@ index 89a50cd0..7c1cdc1e 100644
  
  const loadMore = async () => {
 diff --git a/frontend/shared-ui/assets/styles/main.scss b/frontend/shared-ui/assets/styles/main.scss
-index 582ba339..6f562ac1 100644
+index c1958318..5170d691 100644
 --- a/frontend/shared-ui/assets/styles/main.scss
 +++ b/frontend/shared-ui/assets/styles/main.scss
-@@ -271,7 +271,7 @@
+@@ -276,7 +276,7 @@
  }
  
  .message-bubble {
@@ -519,7 +519,7 @@ index 582ba339..6f562ac1 100644
  
    @media (max-width: 767px) {
      overflow-wrap: break-word;
-@@ -293,13 +293,17 @@
+@@ -298,13 +298,17 @@
    }
  }
  

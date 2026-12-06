@@ -20,7 +20,7 @@ Kuraka-Adds-Es: El diálogo de nueva conversación permite enviar un mensaje lib
  5 files changed, 65 insertions(+), 19 deletions(-)
 
 diff --git a/cmd/conversation.go b/cmd/conversation.go
-index 08b01ac3..8581de78 100644
+index 3b48b0ba..8e606c76 100644
 --- a/cmd/conversation.go
 +++ b/cmd/conversation.go
 @@ -1005,16 +1005,24 @@ func handleCreateConversation(r *fastglue.Request) error {
@@ -66,10 +66,10 @@ index 08b01ac3..8581de78 100644
  		if req.ContactID <= 0 {
  			if req.PhoneNumber == "" {
 diff --git a/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue b/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
-index 498ff379..bcef0c2b 100644
+index 53372143..7bde96b5 100644
 --- a/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
 +++ b/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
-@@ -147,9 +147,26 @@
+@@ -148,9 +148,26 @@
      </Alert>
  
      <div v-else class="flex-1 flex flex-col min-h-0 px-3 pt-3">
@@ -98,7 +98,7 @@ index 498ff379..bcef0c2b 100644
          <WhatsAppTemplatePicker
            fill
            class="flex-1"
-@@ -169,7 +186,7 @@
+@@ -170,7 +187,7 @@
  
      <div v-if="!existingConversation?.exists" class="flex justify-end px-3 py-2 shrink-0">
        <Button type="submit" :disabled="!canSubmit || loading" :isLoading="loading">
@@ -107,7 +107,7 @@ index 498ff379..bcef0c2b 100644
        </Button>
      </div>
    </form>
-@@ -183,6 +200,7 @@ import { useRouter } from 'vue-router'
+@@ -184,6 +201,7 @@ import { useRouter } from 'vue-router'
  import { Alert, AlertDescription } from '@shared-ui/components/ui/alert'
  import { Button } from '@shared-ui/components/ui/button'
  import { Input } from '@shared-ui/components/ui/input'
@@ -115,7 +115,7 @@ index 498ff379..bcef0c2b 100644
  import {
    Select,
    SelectContent,
-@@ -191,6 +209,7 @@ import {
+@@ -192,6 +210,7 @@ import {
    SelectTrigger,
    SelectValue
  } from '@shared-ui/components/ui/select'
@@ -123,9 +123,9 @@ index 498ff379..bcef0c2b 100644
  import ComboBox from '@shared-ui/components/ui/combobox/ComboBox.vue'
  import SelectAgentCombobox from '@main/components/combobox/SelectAgentCombobox.vue'
  import SelectTeamCombobox from '@main/components/combobox/SelectTeamCombobox.vue'
-@@ -245,6 +264,9 @@ const inboxId = ref('')
- const teamId = ref(null)
+@@ -248,6 +267,9 @@ const teamId = ref(null)
  const agentId = ref(userStore.userID ? String(userStore.userID) : 'none')
+ useClearBlockedSelfAssignee(() => agentId.value, () => (agentId.value = 'none'))
  const loading = ref(false)
 +const mode = ref('message')
 +const content = ref('')
@@ -133,7 +133,7 @@ index 498ff379..bcef0c2b 100644
  
  const selectedContact = ref(null)
  const phoneInputRef = ref(null)
-@@ -269,7 +291,7 @@ const { searchResults, highlightedIndex, handleSearchContacts, handleSearchKeydo
+@@ -272,7 +294,7 @@ const { searchResults, highlightedIndex, handleSearchContacts, handleSearchKeydo
  
  const draft = useNewConversationDraft('whatsapp')
  let templateDraft = draft.value
@@ -142,7 +142,7 @@ index 498ff379..bcef0c2b 100644
  
  onMounted(() => {
    if (draft.value) {
-@@ -291,9 +313,9 @@ watch(inboxId, (id) => {
+@@ -294,9 +316,9 @@ watch(inboxId, (id) => {
    fetchTemplates(id, selection)
  })
  
@@ -154,7 +154,7 @@ index 498ff379..bcef0c2b 100644
    draft.value = hasContent
      ? {
          contact: selectedContact.value,
-@@ -354,8 +376,9 @@ const hasContact = computed(() => {
+@@ -357,8 +379,9 @@ const hasContact = computed(() => {
  const canSubmit = computed(
    () =>
      !!inboxId.value &&
@@ -166,7 +166,7 @@ index 498ff379..bcef0c2b 100644
      hasContact.value &&
      !existingConversation.value?.exists
  )
-@@ -379,9 +402,13 @@ const createConversation = async () => {
+@@ -382,9 +405,13 @@ const createConversation = async () => {
      const payload = {
        inbox_id: Number(inboxId.value),
        team_id: teamId.value && teamId.value !== 'none' ? Number(teamId.value) : null,
@@ -184,10 +184,10 @@ index 498ff379..bcef0c2b 100644
      if (selectedContact.value) {
        payload.contact_id = selectedContact.value.id
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index d2e65aa3..cbf3c764 100644
+index 5c91ad73..3a40ba78 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -849,6 +849,7 @@
+@@ -858,6 +858,7 @@
    "conversation.whatsapp.error.tooLong": "This message is longer than WhatsApp's limit of {limit} characters. Shorten it and send again.",
    "conversation.whatsapp.error.windowClosed": "The 24-hour reply window has closed. Send an approved template instead.",
    "conversation.whatsapp.fileSizeExceeded": "{name} exceeds the {size} MB limit for this file type on WhatsApp.",
@@ -195,7 +195,7 @@ index d2e65aa3..cbf3c764 100644
    "conversation.whatsapp.noApprovedTemplates": "No approved templates yet. Create and submit one from Admin then WhatsApp templates.",
    "conversation.whatsapp.templateSent": "Template queued for delivery.",
    "conversation.whatsapp.unsupportedMessage": "The contact sent something WhatsApp does not deliver to business tools, like a poll or an animated sticker. It is only visible on their phone.",
-@@ -1057,6 +1058,7 @@
+@@ -1068,6 +1069,7 @@
    "globals.messages.selectAFutureTime": "Select a future time",
    "globals.messages.selectTLS": "Select TLS type",
    "globals.messages.send": "Send",
@@ -204,10 +204,10 @@ index d2e65aa3..cbf3c764 100644
    "globals.messages.sendUsMessage": "Send us a message",
    "globals.messages.sending": "Sending...",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index f9857004..a6c980ec 100644
+index f3ac6a9a..c6a74af0 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -1446,6 +1446,7 @@
+@@ -1443,6 +1443,7 @@
    "conversation.whatsapp.error.tooLong": "Este mensaje supera el límite de {limit} caracteres de WhatsApp. Acórtalo y vuelve a enviarlo.",
    "conversation.whatsapp.error.windowClosed": "La ventana de respuesta de 24 horas se cerró. Envía una plantilla aprobada.",
    "conversation.whatsapp.fileSizeExceeded": "{name} supera el límite de {size} MB de WhatsApp para este tipo de archivo.",
@@ -215,7 +215,7 @@ index f9857004..a6c980ec 100644
    "conversation.whatsapp.noApprovedTemplates": "Aún no hay plantillas aprobadas. Ve a Administración > Plantillas de WhatsApp, crea una y envíala a revisión.",
    "conversation.whatsapp.templateSent": "Plantilla en cola para enviarse.",
    "conversation.whatsapp.unsupportedMessage": "El contacto envió contenido que WhatsApp no entrega a las herramientas para empresas, como una encuesta o una calcomanía animada. Solo se ve en su teléfono.",
-@@ -1541,6 +1542,7 @@
+@@ -1538,6 +1539,7 @@
    "globals.messages.resend": "Reenviar",
    "globals.messages.resetToDefault": "Restablecer valores predeterminados",
    "globals.messages.searchOrEnterNumber": "Busca o ingresa un número",

@@ -38,7 +38,7 @@ Kuraka-Adds-Es: Los equipos tienen un peso, y los agentes pueden ordenar sus ban
  create mode 100644 frontend/apps/main/src/utils/teamInboxOrder.test.js
 
 diff --git a/cmd/handlers.go b/cmd/handlers.go
-index 482b95f9..95541f57 100644
+index 35d6b139..45b927be 100644
 --- a/cmd/handlers.go
 +++ b/cmd/handlers.go
 @@ -141,6 +141,7 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
@@ -50,18 +50,18 @@ index 482b95f9..95541f57 100644
  
  	g.GET("/api/v1/agents/compact", auth(handleGetAgentsCompact))
 diff --git a/cmd/teams.go b/cmd/teams.go
-index ef4e0346..f86b29df 100644
+index 57e5c9dc..1f32ef1b 100644
 --- a/cmd/teams.go
 +++ b/cmd/teams.go
 @@ -69,7 +69,10 @@ func handleCreateTeam(r *fastglue.Request) error {
  		return sendErrorEnvelope(r, envelope.NewError(envelope.InputError, app.i18n.T("errors.parsingRequest"), nil))
  	}
  
--	createdTeam, err := app.team.Create(req.Name, req.Timezone, req.ConversationAssignmentType, req.BusinessHoursID, req.SLAPolicyID, req.Emoji.String, req.MaxAutoAssignedConversations)
+-	createdTeam, err := app.team.Create(req.Name, req.Timezone, req.ConversationAssignmentType, req.BusinessHoursID, req.SLAPolicyID, req.Emoji.String, req.MaxAutoAssignedConversations, req.SkipOfflineAgents)
 +	if req.Weight < 0 || req.Weight > 1000 {
 +		return sendErrorEnvelope(r, envelope.NewError(envelope.InputError, app.i18n.T("kuraka.teamWeightRange"), nil))
 +	}
-+	createdTeam, err := app.team.Create(req.Name, req.Timezone, req.ConversationAssignmentType, req.BusinessHoursID, req.SLAPolicyID, req.Emoji.String, req.MaxAutoAssignedConversations, req.Weight)
++	createdTeam, err := app.team.Create(req.Name, req.Timezone, req.ConversationAssignmentType, req.BusinessHoursID, req.SLAPolicyID, req.Emoji.String, req.MaxAutoAssignedConversations, req.SkipOfflineAgents, req.Weight)
  	if err != nil {
  		return sendErrorEnvelope(r, err)
  	}
@@ -69,19 +69,19 @@ index ef4e0346..f86b29df 100644
  		return sendErrorEnvelope(r, envelope.NewError(envelope.InputError, app.i18n.T("errors.parsingRequest"), nil))
  	}
  
--	updatedTeam, err := app.team.Update(id, req.Name, req.Timezone, req.ConversationAssignmentType, req.BusinessHoursID, req.SLAPolicyID, req.Emoji.String, req.MaxAutoAssignedConversations)
+-	updatedTeam, err := app.team.Update(id, req.Name, req.Timezone, req.ConversationAssignmentType, req.BusinessHoursID, req.SLAPolicyID, req.Emoji.String, req.MaxAutoAssignedConversations, req.SkipOfflineAgents)
 +	if req.Weight < 0 || req.Weight > 1000 {
 +		return sendErrorEnvelope(r, envelope.NewError(envelope.InputError, app.i18n.T("kuraka.teamWeightRange"), nil))
 +	}
-+	updatedTeam, err := app.team.Update(id, req.Name, req.Timezone, req.ConversationAssignmentType, req.BusinessHoursID, req.SLAPolicyID, req.Emoji.String, req.MaxAutoAssignedConversations, req.Weight)
++	updatedTeam, err := app.team.Update(id, req.Name, req.Timezone, req.ConversationAssignmentType, req.BusinessHoursID, req.SLAPolicyID, req.Emoji.String, req.MaxAutoAssignedConversations, req.SkipOfflineAgents, req.Weight)
  	if err != nil {
  		return sendErrorEnvelope(r, err)
  	}
 diff --git a/cmd/users.go b/cmd/users.go
-index 57e0c8f1..45d54528 100644
+index 4b20a130..3557a6af 100644
 --- a/cmd/users.go
 +++ b/cmd/users.go
-@@ -371,6 +371,37 @@ func handleDeleteAgent(r *fastglue.Request) error {
+@@ -378,6 +378,37 @@ func handleDeleteAgent(r *fastglue.Request) error {
  	return r.SendEnvelope(true)
  }
  
@@ -133,7 +133,7 @@ index bf212207..058294fc 100644
  
  Use these utilities when their shared style fits the control.
 diff --git a/frontend/apps/main/src/api/index.js b/frontend/apps/main/src/api/index.js
-index 8b154f2b..597a7a82 100644
+index 8613c2e0..0d751e6a 100644
 --- a/frontend/apps/main/src/api/index.js
 +++ b/frontend/apps/main/src/api/index.js
 @@ -237,6 +237,7 @@ const createTeam = (data) => http.post('/api/v1/teams', data, {
@@ -144,7 +144,7 @@ index 8b154f2b..597a7a82 100644
  const deleteTeam = (id) => http.delete(`/api/v1/teams/${id}`)
  const updateUser = (id, data) =>
    http.put(`/api/v1/agents/${id}`, data, {
-@@ -786,6 +787,7 @@ export default {
+@@ -792,6 +793,7 @@ export default {
    updateStatus,
    deleteStatus,
    getTeamsCompact,
@@ -303,7 +303,7 @@ index 00000000..e2b426bc
 +}
 +</script>
 diff --git a/frontend/apps/main/src/components/sidebar/Sidebar.vue b/frontend/apps/main/src/components/sidebar/Sidebar.vue
-index 0766bb8f..4d3a1e5a 100644
+index 301964cf..4e5ffe34 100644
 --- a/frontend/apps/main/src/components/sidebar/Sidebar.vue
 +++ b/frontend/apps/main/src/components/sidebar/Sidebar.vue
 @@ -60,6 +60,7 @@ import MobileDrawerFooter from './MobileDrawerFooter.vue'
@@ -313,7 +313,7 @@ index 0766bb8f..4d3a1e5a 100644
 +import KurakaTeamInboxes from './KurakaTeamInboxes.vue'
  import { filterNavItems } from '@main/utils/nav-permissions'
  import { permissions } from '@main/constants/permissions'
- import { useStorage } from '@vueuse/core'
+ import { useDocumentVisibility, useIntervalFn, useStorage } from '@vueuse/core'
 @@ -118,7 +119,7 @@ const handleDeleteView = () => {
    }
  }
@@ -323,7 +323,7 @@ index 0766bb8f..4d3a1e5a 100644
  
  const filteredAdminNavItems = computed(() => filterNavItems(adminNavItems, userStore.can))
  const filteredReportsNavItems = computed(() => filterNavItems(reportsNavItems, userStore.can))
-@@ -423,39 +424,7 @@ onMounted(() => {
+@@ -434,39 +435,7 @@ watch([visibility, () => isInboxRoute(route.path)], ([visible, inbox]) => {
                </SidebarMenuItem>
  
                <!-- Team Inboxes -->
@@ -365,10 +365,10 @@ index 0766bb8f..4d3a1e5a 100644
                <!-- Views -->
                <Collapsible
 diff --git a/frontend/apps/main/src/features/admin/teams/TeamForm.vue b/frontend/apps/main/src/features/admin/teams/TeamForm.vue
-index 5f6b1fa3..e35e03c7 100644
+index 09ef2030..782cbc05 100644
 --- a/frontend/apps/main/src/features/admin/teams/TeamForm.vue
 +++ b/frontend/apps/main/src/features/admin/teams/TeamForm.vue
-@@ -61,6 +61,17 @@
+@@ -130,6 +130,17 @@
            <FormMessage />
          </FormItem>
        </FormField>
@@ -383,17 +383,17 @@ index 5f6b1fa3..e35e03c7 100644
 +          <FormMessage />
 +        </FormItem>
 +      </FormField>
-       <FormField v-slot="{ componentField }" name="timezone">
-         <FormItem>
-           <FormLabel>{{ $t('globals.terms.timezone', 1) }}</FormLabel>
+     </FormGrid>
+ 
+     <FormField v-slot="{ componentField, handleChange }" name="skip_offline_agents">
 diff --git a/frontend/apps/main/src/features/admin/teams/teamFormSchema.js b/frontend/apps/main/src/features/admin/teams/teamFormSchema.js
-index fb175193..a4a76bbc 100644
+index 86faf935..72b52e40 100644
 --- a/frontend/apps/main/src/features/admin/teams/teamFormSchema.js
 +++ b/frontend/apps/main/src/features/admin/teams/teamFormSchema.js
-@@ -12,6 +12,7 @@ export const createTeamFormSchema = (t) => z.object({
-     .trim().min(1, { message: t('globals.messages.required') }),
+@@ -13,6 +13,7 @@ export const createTeamFormSchema = (t) => z.object({
    conversation_assignment_type: z.string({ required_error: t('globals.messages.required') }),
    max_auto_assigned_conversations: z.coerce.number().default(0),
+   skip_offline_agents: z.boolean().default(false),
 +  weight: z.coerce.number().int().min(0).max(1000).default(0),
    timezone: z.string({ required_error: t('globals.messages.required') }),
    business_hours_id: z.number().optional().nullable(),
@@ -513,10 +513,10 @@ index 00000000..0f348ac4
 +  })
 +})
 diff --git a/frontend/shared-ui/assets/styles/main.scss b/frontend/shared-ui/assets/styles/main.scss
-index 6f562ac1..4e35728b 100644
+index 5170d691..3330995d 100644
 --- a/frontend/shared-ui/assets/styles/main.scss
 +++ b/frontend/shared-ui/assets/styles/main.scss
-@@ -345,7 +345,7 @@
+@@ -350,7 +350,7 @@
  }
  
  .sidebar-section-label {
@@ -526,10 +526,10 @@ index 6f562ac1..4e35728b 100644
  
  .box {
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index 1aad2b73..342ea2df 100644
+index 26888b0f..e7173003 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -1565,12 +1565,21 @@
+@@ -1585,12 +1585,21 @@
    "inbox.oauthNotFound": "No inbox found with this email to reconnect.",
    "kuraka.allInboxes": "All inboxes",
    "kuraka.collapseSidebar": "Collapse sidebar",
@@ -553,10 +553,10 @@ index 1aad2b73..342ea2df 100644
    "macro.actionType": "Action type",
    "macro.applied": "Macro applied",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index 9eea7aab..76e5e472 100644
+index f1697118..4ef5c8e6 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -832,12 +832,21 @@
+@@ -833,12 +833,21 @@
    "inbox.oauthNotFound": "No se encontró ninguna bandeja de entrada con este correo electrónico para reconectar.",
    "kuraka.allInboxes": "Todos los buzones",
    "kuraka.collapseSidebar": "Contraer barra",
@@ -607,13 +607,13 @@ index bb917cff..fb88ae5e 100644
  	if err != nil {
  		return err
 diff --git a/internal/team/models/models.go b/internal/team/models/models.go
-index 905f06c1..74ad2923 100644
+index b495d527..4361f161 100644
 --- a/internal/team/models/models.go
 +++ b/internal/team/models/models.go
-@@ -20,12 +20,16 @@ type Team struct {
- 	BusinessHoursID              null.Int    `db:"business_hours_id" json:"business_hours_id"`
+@@ -21,12 +21,16 @@ type Team struct {
  	SLAPolicyID                  null.Int    `db:"sla_policy_id" json:"sla_policy_id"`
  	MaxAutoAssignedConversations int         `db:"max_auto_assigned_conversations" json:"max_auto_assigned_conversations"`
+ 	SkipOfflineAgents            bool        `db:"skip_offline_agents" json:"skip_offline_agents"`
 +	Weight                       int         `db:"weight" json:"weight"`
  }
  
@@ -628,26 +628,26 @@ index 905f06c1..74ad2923 100644
  
  type TeamMember struct {
 diff --git a/internal/team/queries.sql b/internal/team/queries.sql
-index df38299b..b4d82974 100644
+index f2776d99..885cf53a 100644
 --- a/internal/team/queries.sql
 +++ b/internal/team/queries.sql
 @@ -1,5 +1,5 @@
  -- name: get-teams
--SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, business_hours_id, sla_policy_id, timezone from teams order by updated_at desc;
-+SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, business_hours_id, sla_policy_id, timezone, weight from teams order by updated_at desc;
+-SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, skip_offline_agents, business_hours_id, sla_policy_id, timezone from teams order by updated_at desc;
++SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, skip_offline_agents, business_hours_id, sla_policy_id, timezone, weight from teams order by updated_at desc;
  
  -- name: get-teams-compact
- SELECT id, name, emoji from teams where ($1 = '' or name ilike '%' || $1 || '%') order by name limit NULLIF($2, 0) offset $3;
-@@ -8,10 +8,10 @@ SELECT id, name, emoji from teams where ($1 = '' or name ilike '%' || $1 || '%')
+ SELECT id, name, emoji from teams where ($1 = '' or name ilike $4 ESCAPE '\') order by name limit NULLIF($2, 0) offset $3;
+@@ -8,10 +8,10 @@ SELECT id, name, emoji from teams where ($1 = '' or name ilike $4 ESCAPE '\') or
  SELECT id, name, emoji from teams where id = ANY($1) order by name;
  
  -- name: get-user-teams
--SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, business_hours_id, sla_policy_id, timezone from teams WHERE id IN (SELECT team_id FROM team_members WHERE user_id = $1) order by updated_at desc;
-+SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, business_hours_id, sla_policy_id, timezone, weight from teams WHERE id IN (SELECT team_id FROM team_members WHERE user_id = $1) order by updated_at desc;
+-SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, skip_offline_agents, business_hours_id, sla_policy_id, timezone from teams WHERE id IN (SELECT team_id FROM team_members WHERE user_id = $1) order by updated_at desc;
++SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, skip_offline_agents, business_hours_id, sla_policy_id, timezone, weight from teams WHERE id IN (SELECT team_id FROM team_members WHERE user_id = $1) order by updated_at desc;
  
  -- name: get-team
--SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, business_hours_id, sla_policy_id, timezone from teams where id = $1;
-+SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, business_hours_id, sla_policy_id, timezone, weight from teams where id = $1;
+-SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, skip_offline_agents, business_hours_id, sla_policy_id, timezone from teams where id = $1;
++SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, skip_offline_agents, business_hours_id, sla_policy_id, timezone, weight from teams where id = $1;
  
  -- name: get-team-members
  SELECT u.id, t.id as team_id, u.availability_status
@@ -655,28 +655,28 @@ index df38299b..b4d82974 100644
  WHERE t.id = $1 AND u.deleted_at IS NULL AND u.type = 'agent' AND u.enabled = true;
  
  -- name: insert-team
--INSERT INTO teams (name, timezone, conversation_assignment_type, business_hours_id, sla_policy_id, emoji, max_auto_assigned_conversations) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *;
-+INSERT INTO teams (name, timezone, conversation_assignment_type, business_hours_id, sla_policy_id, emoji, max_auto_assigned_conversations, weight) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *;
+-INSERT INTO teams (name, timezone, conversation_assignment_type, business_hours_id, sla_policy_id, emoji, max_auto_assigned_conversations, skip_offline_agents) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *;
++INSERT INTO teams (name, timezone, conversation_assignment_type, business_hours_id, sla_policy_id, emoji, max_auto_assigned_conversations, skip_offline_agents, weight) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *;
  
  -- name: update-team
--UPDATE teams set name = $2, timezone = $3, conversation_assignment_type = $4, business_hours_id = $5, sla_policy_id = $6, emoji = $7, max_auto_assigned_conversations = $8, updated_at = now() where id = $1 RETURNING *;
-+UPDATE teams set name = $2, timezone = $3, conversation_assignment_type = $4, business_hours_id = $5, sla_policy_id = $6, emoji = $7, max_auto_assigned_conversations = $8, weight = $9, updated_at = now() where id = $1 RETURNING *;
+-UPDATE teams set name = $2, timezone = $3, conversation_assignment_type = $4, business_hours_id = $5, sla_policy_id = $6, emoji = $7, max_auto_assigned_conversations = $8, skip_offline_agents = $9, updated_at = now() where id = $1 RETURNING *;
++UPDATE teams set name = $2, timezone = $3, conversation_assignment_type = $4, business_hours_id = $5, sla_policy_id = $6, emoji = $7, max_auto_assigned_conversations = $8, skip_offline_agents = $9, weight = $10, updated_at = now() where id = $1 RETURNING *;
  
  -- name: upsert-user-teams
  WITH delete_old_teams AS (
 diff --git a/internal/team/team.go b/internal/team/team.go
-index 8f93169c..c587f3ce 100644
+index 239835e4..e688f24e 100644
 --- a/internal/team/team.go
 +++ b/internal/team/team.go
 @@ -117,9 +117,9 @@ func (u *Manager) Get(id int) (models.Team, error) {
  }
  
  // Create creates a new team.
--func (u *Manager) Create(name, timezone, conversationAssignmentType string, businessHrsID, slaPolicyID null.Int, emoji string, maxAutoAssignedConversations int) (models.Team, error) {
-+func (u *Manager) Create(name, timezone, conversationAssignmentType string, businessHrsID, slaPolicyID null.Int, emoji string, maxAutoAssignedConversations, weight int) (models.Team, error) {
+-func (u *Manager) Create(name, timezone, conversationAssignmentType string, businessHrsID, slaPolicyID null.Int, emoji string, maxAutoAssignedConversations int, skipOfflineAgents bool) (models.Team, error) {
++func (u *Manager) Create(name, timezone, conversationAssignmentType string, businessHrsID, slaPolicyID null.Int, emoji string, maxAutoAssignedConversations int, skipOfflineAgents bool, weight int) (models.Team, error) {
  	var team models.Team
--	if err := u.q.InsertTeam.Get(&team, name, timezone, conversationAssignmentType, businessHrsID, slaPolicyID, emoji, maxAutoAssignedConversations); err != nil {
-+	if err := u.q.InsertTeam.Get(&team, name, timezone, conversationAssignmentType, businessHrsID, slaPolicyID, emoji, maxAutoAssignedConversations, weight); err != nil {
+-	if err := u.q.InsertTeam.Get(&team, name, timezone, conversationAssignmentType, businessHrsID, slaPolicyID, emoji, maxAutoAssignedConversations, skipOfflineAgents); err != nil {
++	if err := u.q.InsertTeam.Get(&team, name, timezone, conversationAssignmentType, businessHrsID, slaPolicyID, emoji, maxAutoAssignedConversations, skipOfflineAgents, weight); err != nil {
  		if dbutil.IsUniqueViolationError(err) {
  			return team, envelope.NewError(envelope.GeneralError, u.i18n.T("errors.alreadyExistsTeam"), nil)
  		}
@@ -684,11 +684,11 @@ index 8f93169c..c587f3ce 100644
  }
  
  // Update updates an existing team.
--func (u *Manager) Update(id int, name, timezone, conversationAssignmentType string, businessHrsID, slaPolicyID null.Int, emoji string, maxAutoAssignedConversations int) (models.Team, error) {
-+func (u *Manager) Update(id int, name, timezone, conversationAssignmentType string, businessHrsID, slaPolicyID null.Int, emoji string, maxAutoAssignedConversations, weight int) (models.Team, error) {
+-func (u *Manager) Update(id int, name, timezone, conversationAssignmentType string, businessHrsID, slaPolicyID null.Int, emoji string, maxAutoAssignedConversations int, skipOfflineAgents bool) (models.Team, error) {
++func (u *Manager) Update(id int, name, timezone, conversationAssignmentType string, businessHrsID, slaPolicyID null.Int, emoji string, maxAutoAssignedConversations int, skipOfflineAgents bool, weight int) (models.Team, error) {
  	var team models.Team
--	if err := u.q.UpdateTeam.Get(&team, id, name, timezone, conversationAssignmentType, businessHrsID, slaPolicyID, emoji, maxAutoAssignedConversations); err != nil {
-+	if err := u.q.UpdateTeam.Get(&team, id, name, timezone, conversationAssignmentType, businessHrsID, slaPolicyID, emoji, maxAutoAssignedConversations, weight); err != nil {
+-	if err := u.q.UpdateTeam.Get(&team, id, name, timezone, conversationAssignmentType, businessHrsID, slaPolicyID, emoji, maxAutoAssignedConversations, skipOfflineAgents); err != nil {
++	if err := u.q.UpdateTeam.Get(&team, id, name, timezone, conversationAssignmentType, businessHrsID, slaPolicyID, emoji, maxAutoAssignedConversations, skipOfflineAgents, weight); err != nil {
  		u.lo.Error("error updating team", "error", err)
  		return team, envelope.NewError(envelope.GeneralError, u.i18n.T("globals.messages.somethingWentWrong"), nil)
  	}
@@ -706,10 +706,10 @@ index 95eb8731..bd30d6c1 100644
  	NewPassword            string               `db:"-" json:"new_password,omitempty"`
  	SendWelcomeEmail       bool                 `db:"-" json:"send_welcome_email,omitempty"`
 diff --git a/internal/user/queries.sql b/internal/user/queries.sql
-index 87b59734..1e4f0a4a 100644
+index d5561ab2..7438ef8f 100644
 --- a/internal/user/queries.sql
 +++ b/internal/user/queries.sql
-@@ -65,12 +65,14 @@ SELECT
+@@ -76,12 +76,14 @@ SELECT
      u.custom_attributes,
      array_agg(DISTINCT r.name) FILTER (WHERE r.name IS NOT NULL) AS roles,
      COALESCE(
@@ -725,7 +725,7 @@ index 87b59734..1e4f0a4a 100644
      array_agg(DISTINCT p ORDER BY p) FILTER (WHERE p IS NOT NULL) AS permissions
  FROM users u
  LEFT JOIN user_roles ur ON ur.user_id = u.id
-@@ -598,3 +600,11 @@ SELECT jsonb_build_object(
+@@ -616,3 +618,11 @@ SELECT jsonb_build_object(
          WHERE c.contact_id = $1
      )
  );
@@ -738,18 +738,18 @@ index 87b59734..1e4f0a4a 100644
 +)
 +UPDATE users SET team_inbox_sort = $2, team_inbox_group = $3, updated_at = NOW() WHERE id = $1;
 diff --git a/internal/user/user.go b/internal/user/user.go
-index a739fce5..3c91d898 100644
+index f4bbb0e5..a4b0ee70 100644
 --- a/internal/user/user.go
 +++ b/internal/user/user.go
-@@ -93,6 +93,7 @@ type queries struct {
+@@ -95,6 +95,7 @@ type queries struct {
  	UpsertCustomAttributes           *sqlx.Stmt `query:"upsert-custom-attributes"`
  	UpdateAvatar                     *sqlx.Stmt `query:"update-avatar"`
  	UpdateAvailability               *sqlx.Stmt `query:"update-availability"`
 +	UpdateTeamInboxOrder             *sqlx.Stmt `query:"update-team-inbox-order"`
  	UpdateLastActiveAt               *sqlx.Stmt `query:"update-last-active-at"`
  	UpdateInactiveOffline            *sqlx.Stmt `query:"update-inactive-offline"`
- 	GetAvailabilityStatus            *sqlx.Stmt `query:"get-availability-status"`
-@@ -366,6 +367,15 @@ func (u *Manager) ResetPassword(token, password string) (int, error) {
+ 	SetAgentOffline                  *sqlx.Stmt `query:"set-agent-offline"`
+@@ -369,6 +370,15 @@ func (u *Manager) ResetPassword(token, password string) (int, error) {
  	return id, nil
  }
  

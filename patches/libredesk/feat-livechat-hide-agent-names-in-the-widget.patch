@@ -33,10 +33,10 @@ Kuraka-Missing-Es: El visitante siempre ve el nombre y la foto del agente que at
  create mode 100644 internal/inbox/channel/livechat/kuraka.go
 
 diff --git a/cmd/chat.go b/cmd/chat.go
-index af55ef02..c23872bc 100644
+index d5918666..bf93a8b9 100644
 --- a/cmd/chat.go
 +++ b/cmd/chat.go
-@@ -305,7 +305,7 @@ func handleChatInit(r *fastglue.Request) error {
+@@ -308,7 +308,7 @@ func handleChatInit(r *fastglue.Request) error {
  	}
  
  	// Build response with conversation and messages and add business hours info.
@@ -45,7 +45,7 @@ index af55ef02..c23872bc 100644
  	if err != nil {
  		return sendErrorEnvelope(r, err)
  	}
-@@ -490,9 +490,13 @@ func handleChatGetConversation(r *fastglue.Request) error {
+@@ -493,9 +493,13 @@ func handleChatGetConversation(r *fastglue.Request) error {
  	if err != nil {
  		return sendErrorEnvelope(r, err)
  	}
@@ -60,7 +60,7 @@ index af55ef02..c23872bc 100644
  	if err != nil {
  		return sendErrorEnvelope(r, err)
  	}
-@@ -535,6 +539,13 @@ func handleGetConversations(r *fastglue.Request) error {
+@@ -538,6 +542,13 @@ func handleGetConversations(r *fastglue.Request) error {
  			}
  		}
  	}
@@ -74,7 +74,7 @@ index af55ef02..c23872bc 100644
  
  	return r.SendEnvelope(chatConversations)
  }
-@@ -959,11 +970,13 @@ func checkConversationPermissions(app *App, config livechat.Config, isVisitor bo
+@@ -962,11 +973,13 @@ func checkConversationPermissions(app *App, config livechat.Config, isVisitor bo
  }
  
  // buildConversationResponseWithBusinessHours builds conversation response with business hours info
@@ -196,7 +196,7 @@ index 717b6a25..df8fbbc8 100644
  	}
  	return r.SendEnvelope(nil)
 diff --git a/cmd/widget_campaign_reply.go b/cmd/widget_campaign_reply.go
-index 0d513d1d..bd535bc2 100644
+index 8b8a8dd8..804385dc 100644
 --- a/cmd/widget_campaign_reply.go
 +++ b/cmd/widget_campaign_reply.go
 @@ -95,7 +95,7 @@ func handleWidgetCampaignReply(r *fastglue.Request, req chatInitReq, inbox imode
@@ -376,10 +376,10 @@ index db6fd252..f5a27f98 100644
 +)
  </script>
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index 358672c5..1bbb1a2c 100644
+index 7c227d56..c42d5b6f 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -420,6 +420,8 @@
+@@ -410,6 +410,8 @@
    "admin.inbox.livechat.showOfficeHoursInChat.description": "Show when the team will be next available",
    "admin.inbox.livechat.showPoweredBy": "Show powered by",
    "admin.inbox.livechat.showPoweredBy.description": "Show \"Powered by Libredesk\" when a conversation is open in the widget",
@@ -389,10 +389,10 @@ index 358672c5..1bbb1a2c 100644
    "admin.inbox.livechat.tabs.appearance": "Appearance",
    "admin.inbox.livechat.tabs.installation": "Installation",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index 595d4db3..08453fbe 100644
+index 1c35014b..3e2c0343 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -239,6 +239,8 @@
+@@ -227,6 +227,8 @@
    "admin.inbox.livechat.showOfficeHoursInChat.description": "Mostrar cuándo el equipo estará disponible próximamente",
    "admin.inbox.livechat.showPoweredBy": "Mostrar 'desarrollado por'",
    "admin.inbox.livechat.showPoweredBy.description": "Mostrar \"Propulsado por Libredesk\" cuando una conversación está abierta en el widget",

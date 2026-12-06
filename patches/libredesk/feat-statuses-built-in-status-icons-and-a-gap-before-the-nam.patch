@@ -159,10 +159,10 @@ index 65399500..8a43d3c7 100644
  </script>
 +
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index e4d62e45..7cbcc214 100644
+index 9c302307..0c5e8626 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -1700,6 +1700,7 @@
+@@ -1717,6 +1717,7 @@
    "sla.new": "New SLA policy",
    "sla.overdueBy": "Overdue by",
    "sla.selectMetric": "Select SLA metric",
@@ -171,10 +171,10 @@ index e4d62e45..7cbcc214 100644
    "status.deniedPermission": "Permission denied",
    "status.disabledFileUpload": "File Upload is disabled",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index 475e8cef..e14e2af3 100644
+index e8940d76..1f28812c 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -914,6 +914,7 @@
+@@ -912,6 +912,7 @@
    "sla.new": "Nueva política SLA",
    "sla.overdueBy": "Vencido por",
    "sla.selectMetric": "Seleccionar métrica SLA",

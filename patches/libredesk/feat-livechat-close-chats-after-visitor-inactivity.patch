@@ -37,10 +37,10 @@ index 8a0716fe..43c32d7f 100644
  		for _, branding := range []livechat.Branding{config.Branding.Light, config.Branding.Dark} {
  			if branding.Colors.Primary == "" {
 diff --git a/cmd/main.go b/cmd/main.go
-index 3a43b63c..f705ba6a 100644
+index 78f4b438..4c01c1b1 100644
 --- a/cmd/main.go
 +++ b/cmd/main.go
-@@ -302,6 +302,7 @@ func main() {
+@@ -309,6 +309,7 @@ func main() {
  	go automation.Run(ctx, automationWorkers)
  	go autoassigner.Run(ctx, autoAssignInterval)
  	go conversation.RunUnsnoozer(ctx, unsnoozeInterval)
@@ -49,10 +49,10 @@ index 3a43b63c..f705ba6a 100644
  	go webhook.Run(ctx)
  	go notifier.Run(ctx)
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index f4c74a7f..b949e50c 100644
+index 5dfa1d37..116b02da 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -406,6 +406,7 @@
+@@ -408,6 +408,7 @@
    "admin.inbox.livechat.preventReplyToClosedConversation.description": "When enabled, users cannot reply to closed conversations",
    "admin.inbox.livechat.preview.sampleAgentReply": "Happy to help, could you share a few details?",
    "admin.inbox.livechat.preview.sampleUserMessage": "Hi! How do I get started?",
@@ -61,10 +61,10 @@ index f4c74a7f..b949e50c 100644
    "admin.inbox.livechat.quickReplies.limit": "Add up to 6 quick replies.",
    "admin.inbox.livechat.quickReplies.placeholder": "I have a question about billing\nHow do I reset my password?",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index 17198a12..c39e5215 100644
+index 4065e7cd..d79c7d03 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -1251,6 +1251,7 @@
+@@ -1248,6 +1248,7 @@
    "admin.inbox.livechat.prechatForm.handoffOnly.description": "Omite este formulario cuando se inicia un chat. Muéstralo cuando la IA necesite transferir la conversación a una persona.",
    "admin.inbox.livechat.preview.sampleAgentReply": "Con gusto te ayudo, ¿puedes compartir algunos detalles?",
    "admin.inbox.livechat.preview.sampleUserMessage": "¡Hola! ¿Cómo empiezo?",
@@ -73,10 +73,10 @@ index 17198a12..c39e5215 100644
    "admin.inbox.livechat.quickReplies.limit": "Agrega hasta 6 respuestas rápidas.",
    "admin.inbox.livechat.quickReplies.placeholder": "Tengo una pregunta sobre la facturación\n¿Cómo restablezco mi contraseña?",
 diff --git a/internal/conversation/conversation.go b/internal/conversation/conversation.go
-index e8ce6ed1..4501854f 100644
+index 865f123c..86db4fc4 100644
 --- a/internal/conversation/conversation.go
 +++ b/internal/conversation/conversation.go
-@@ -422,6 +422,8 @@ type queries struct {
+@@ -424,6 +424,8 @@ type queries struct {
  	MarkMessagesContinuityEmailed   *sqlx.Stmt `query:"mark-messages-continuity-emailed"`
  	UpdateContinuityEmailTracking   *sqlx.Stmt `query:"update-continuity-email-tracking"`
  
@@ -85,7 +85,7 @@ index e8ce6ed1..4501854f 100644
  	// Mention queries.
  	InsertMention *sqlx.Stmt `query:"insert-mention"`
  
-@@ -1103,6 +1105,10 @@ func (c *Manager) UpdateConversationPriority(uuid string, priorityID int, priori
+@@ -1137,6 +1139,10 @@ func (c *Manager) UpdateConversationPriority(uuid string, priorityID int, priori
  
  // UpdateConversationStatus updates the status of a conversation.
  func (c *Manager) UpdateConversationStatus(uuid string, statusID int, status, snoozeDur string, actor umodels.User) error {
@@ -96,7 +96,7 @@ index e8ce6ed1..4501854f 100644
  	// Fetch the status name if status ID is provided.
  	if statusID > 0 {
  		s, err := c.statusStore.Get(statusID)
-@@ -1140,12 +1146,26 @@ func (c *Manager) UpdateConversationStatus(uuid string, statusID int, status, sn
+@@ -1174,12 +1180,26 @@ func (c *Manager) UpdateConversationStatus(uuid string, statusID int, status, sn
  		return nil
  	}
  
@@ -126,7 +126,7 @@ index e8ce6ed1..4501854f 100644
  
  	// Stamps a just-resolved resolution SLA immediately and recomputes the cached deadline.
  	if err := c.slaStore.EvaluateConversationSLA(conversationBeforeChange.ID); err != nil {
-@@ -1216,6 +1236,13 @@ func (c *Manager) UpdateConversationStatus(uuid string, statusID int, status, sn
+@@ -1250,6 +1270,13 @@ func (c *Manager) UpdateConversationStatus(uuid string, statusID int, status, sn
  		c.automation.EvaluateConversationUpdateRules(conversation, amodels.EventConversationStatusChange, amodels.PreviousValues(conversationBeforeChange), actor)
  	}
  
@@ -358,7 +358,7 @@ index 5741e446..b069e9e9 100644
 +	}
 +}
 diff --git a/internal/conversation/queries.sql b/internal/conversation/queries.sql
-index 451f62e7..01b1579c 100644
+index 792ac33d..b0e3240e 100644
 --- a/internal/conversation/queries.sql
 +++ b/internal/conversation/queries.sql
 @@ -5,6 +5,26 @@ WHERE snoozed_until <= NOW()
@@ -388,7 +388,7 @@ index 451f62e7..01b1579c 100644
  -- name: insert-conversation
  -- $11 = rate limit window start (timestamptz), $12 = max conversations (0 = unlimited)
  -- $13 = subject reference marker template (placeholder: {ref})
-@@ -599,7 +619,22 @@ SET status_id        = (SELECT id FROM new_status),
+@@ -619,7 +639,22 @@ SET status_id        = (SELECT id FROM new_status),
      closed_at        = COALESCE(closed_at,   CASE WHEN $2 = 'Closed'                                  THEN NOW() END),
      snoozed_until    = CASE WHEN $2 = 'Snoozed' THEN $3::timestamptz ELSE NULL END,
      updated_at       = NOW()

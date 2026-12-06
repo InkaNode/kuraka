@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.2] - 2026-12-06
+
+### Changed
+
+- **Desk on Libredesk 2.10.0**: the helpdesk moves to Libredesk 2.10.0 and keeps every Kuraka improvement, including team weight and inbox order, instant assignment, Messenger and Instagram inboxes, ticket numbers, the live chat **Waiting** status and the WhatsApp formatting toolbar. Update each helpdesk from **System > Updates**; its database is updated on the first start.
+
 ## [0.5.1] - 2026-12-03
 
 ### Added

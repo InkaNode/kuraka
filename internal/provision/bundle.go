@@ -15,7 +15,7 @@ import (
 
 // LibredeskVersion is the upstream Libredesk release patched by this Kuraka
 // release; keep it equal to REF in patches/libredesk/UPSTREAM.
-const LibredeskVersion = "v2.9.2"
+const LibredeskVersion = "v2.10.0"
 
 // LibredeskTag is the ghcr.io/inkanode/libredesk tag new bundles install and
 // System > Updates offers: sha-<commit>, the last commit that changed

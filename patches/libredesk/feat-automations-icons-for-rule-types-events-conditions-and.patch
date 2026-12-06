@@ -317,7 +317,7 @@ index 00c066fa..c612c7fd 100644
          }
      }))
 diff --git a/frontend/apps/main/src/features/admin/automation/ActionBox.vue b/frontend/apps/main/src/features/admin/automation/ActionBox.vue
-index d271b0f9..ff1c03d3 100644
+index 83f4ecb5..e877837e 100644
 --- a/frontend/apps/main/src/features/admin/automation/ActionBox.vue
 +++ b/frontend/apps/main/src/features/admin/automation/ActionBox.vue
 @@ -25,7 +25,7 @@

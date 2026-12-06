@@ -196,10 +196,10 @@ index ff073c11..3f114d01 100644
      conversationStore.conversations.initialized
  )
 diff --git a/frontend/apps/main/src/stores/conversation.js b/frontend/apps/main/src/stores/conversation.js
-index 278d68a4..728a3ba1 100644
+index f6ea78cd..fcad7561 100644
 --- a/frontend/apps/main/src/stores/conversation.js
 +++ b/frontend/apps/main/src/stores/conversation.js
-@@ -309,6 +309,34 @@ export const useConversationStore = defineStore('conversation', () => {
+@@ -308,6 +308,34 @@ export const useConversationStore = defineStore('conversation', () => {
      return conversations.status
    })
  
@@ -234,7 +234,7 @@ index 278d68a4..728a3ba1 100644
    function setListSortField (field) {
      if (conversations.sortField === field) return
      conversations.sortField = field
-@@ -393,12 +421,18 @@ export const useConversationStore = defineStore('conversation', () => {
+@@ -392,12 +420,18 @@ export const useConversationStore = defineStore('conversation', () => {
    const conversationsList = computed(() => {
      if (!conversations.data) return []
      let filteredConversations = conversations.data
@@ -255,7 +255,7 @@ index 278d68a4..728a3ba1 100644
        const field = sortFieldMap[conversations.sortField]?.field
        if (!a[field] && !b[field]) return 0
        if (!a[field]) return 1       // null goes last
-@@ -700,15 +734,8 @@ export const useConversationStore = defineStore('conversation', () => {
+@@ -699,15 +733,8 @@ export const useConversationStore = defineStore('conversation', () => {
      conversations.listType = listType
      if (teamID) conversations.teamID = teamID
      if (viewID) conversations.viewID = viewID
@@ -273,7 +273,7 @@ index 278d68a4..728a3ba1 100644
      conversations.listFilters = filters
      const guard = showLoader ? delayedLoading(conversations, 'loading') : null
      conversations.fetching = true
-@@ -717,9 +744,13 @@ export const useConversationStore = defineStore('conversation', () => {
+@@ -716,9 +743,13 @@ export const useConversationStore = defineStore('conversation', () => {
      const isStale = () => seq !== contextSeq
      try {
        conversations.errorMessage = ''
@@ -290,7 +290,7 @@ index 278d68a4..728a3ba1 100644
      } catch (error) {
        if (isStale()) return
        if (conversations.data.length === 0) {
-@@ -738,6 +769,38 @@ export const useConversationStore = defineStore('conversation', () => {
+@@ -737,6 +768,38 @@ export const useConversationStore = defineStore('conversation', () => {
      }
    }
  
@@ -329,7 +329,7 @@ index 278d68a4..728a3ba1 100644
    async function makeConversationListRequest (listType, teamID, viewID, filters, page) {
      if (activeInboxID.value) {
        filters = [...filters, { model: 'conversations', field: 'inbox_id', operator: 'equals', value: activeInboxID.value }]
-@@ -809,24 +872,33 @@ export const useConversationStore = defineStore('conversation', () => {
+@@ -808,24 +871,33 @@ export const useConversationStore = defineStore('conversation', () => {
      return existing
    }
  
@@ -368,7 +368,7 @@ index 278d68a4..728a3ba1 100644
  
      // Re-check document.hidden in case the user returned while the refresh was in flight.
      if (pendingNotificationUUIDs.size > 0) {
-@@ -1125,7 +1197,7 @@ export const useConversationStore = defineStore('conversation', () => {
+@@ -1128,7 +1200,7 @@ export const useConversationStore = defineStore('conversation', () => {
    }
  
    function isInCurrentList (conv) {
@@ -377,7 +377,7 @@ index 278d68a4..728a3ba1 100644
    }
  
    // Keeps the list total in step when a live update moves a loaded row into or out of the current list.
-@@ -1133,11 +1205,16 @@ export const useConversationStore = defineStore('conversation', () => {
+@@ -1136,11 +1208,16 @@ export const useConversationStore = defineStore('conversation', () => {
      const existing = conversations.data?.find(c => c.uuid === uuid)
      if (!existing) return null
      const wasListed = isInCurrentList(existing)
@@ -394,7 +394,7 @@ index 278d68a4..728a3ba1 100644
      return existing
    }
  
-@@ -1151,11 +1228,12 @@ export const useConversationStore = defineStore('conversation', () => {
+@@ -1154,11 +1231,12 @@ export const useConversationStore = defineStore('conversation', () => {
        return
      }
      if (!canPushInsert(payload) || !inInboxScope(payload)) return
@@ -409,7 +409,7 @@ index 278d68a4..728a3ba1 100644
    }
  
    function mergeConversationUpdate (update) {
-@@ -1185,6 +1263,7 @@ export const useConversationStore = defineStore('conversation', () => {
+@@ -1188,6 +1266,7 @@ export const useConversationStore = defineStore('conversation', () => {
      conversations.initialized = false
      conversations.hasMore = false
      conversations.total = 0
@@ -417,7 +417,7 @@ index 278d68a4..728a3ba1 100644
      contextSeq++
      pendingNotificationUUIDs.clear()
      clearSelection()
-@@ -1383,6 +1462,11 @@ export const useConversationStore = defineStore('conversation', () => {
+@@ -1387,6 +1466,11 @@ export const useConversationStore = defineStore('conversation', () => {
      fetchPriorities,
      setListSortField,
      setListStatus,
@@ -430,10 +430,10 @@ index 278d68a4..728a3ba1 100644
      getMacro,
      setMacro,
 diff --git a/frontend/apps/main/src/stores/conversation.test.js b/frontend/apps/main/src/stores/conversation.test.js
-index d3cbf674..a06a660d 100644
+index e3a4691f..27bc7baa 100644
 --- a/frontend/apps/main/src/stores/conversation.test.js
 +++ b/frontend/apps/main/src/stores/conversation.test.js
-@@ -428,3 +428,32 @@ describe('status display names', () => {
+@@ -582,3 +582,32 @@ describe('status display names', () => {
      expect(store.getStatusLabel('Open')).toBe('globals.terms.open')
    })
  })
@@ -467,10 +467,10 @@ index d3cbf674..a06a660d 100644
 +  })
 +})
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index 5d166641..923c1809 100644
+index 30cfccfc..94b9c191 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -1564,6 +1564,9 @@
+@@ -1584,6 +1584,9 @@
    "inbox.oauthEmailMismatch": "The authorized email doesn't match this inbox. Please authorize with the correct account.",
    "inbox.oauthNotFound": "No inbox found with this email to reconnect.",
    "kuraka.allInboxes": "All inboxes",
@@ -481,10 +481,10 @@ index 5d166641..923c1809 100644
    "kuraka.switchInbox": "Switch inbox",
    "macro.actionNotAllowed": "{name} action not allowed",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index e23009bb..853de730 100644
+index 5f2fab63..88b94fba 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -831,6 +831,9 @@
+@@ -832,6 +832,9 @@
    "inbox.oauthEmailMismatch": "El correo electrónico autorizado no coincide con esta bandeja de entrada. Por favor autoriza con la cuenta correcta.",
    "inbox.oauthNotFound": "No se encontró ninguna bandeja de entrada con este correo electrónico para reconectar.",
    "kuraka.allInboxes": "Todos los buzones",

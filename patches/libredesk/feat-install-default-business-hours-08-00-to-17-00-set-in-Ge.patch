@@ -17,19 +17,19 @@ Kuraka-Missing-Es: Los helpdesks nuevos empiezan con un horario de 09:00 a 17:00
  1 file changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/schema.sql b/schema.sql
-index e77f9ce1..22078eea 100644
+index 7db02f88..257450c0 100644
 --- a/schema.sql
 +++ b/schema.sql
-@@ -1119,7 +1119,7 @@ VALUES
+@@ -1127,7 +1127,7 @@ VALUES
      ('app.max_file_upload_size', '20'::jsonb),
      ('app.allowed_file_upload_extensions', '["*"]'::jsonb),
  	('app.timezone', '"Asia/Kolkata"'::jsonb),
 -	('app.business_hours_id', '""'::jsonb),
 +	('app.business_hours_id', '"1"'::jsonb),
  	('app.show_conversation_subject', 'true'::jsonb),
+ 	('app.block_assign_away_reassigning', 'false'::jsonb),
  	('app.activity_collapse_after', '2'::jsonb),
- 	('app.keep_assignee_on_team_change', '"off"'::jsonb),
-@@ -1429,7 +1429,7 @@ VALUES (
+@@ -1438,7 +1438,7 @@ VALUES (
  
  -- Default business hours
  INSERT INTO business_hours ("name", description, is_always_open, hours, holidays) VALUES

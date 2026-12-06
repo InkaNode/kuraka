@@ -33,10 +33,10 @@ Kuraka-Missing-Es: El visitante no puede terminar el chat, y el chat no muestra 
  create mode 100644 frontend/apps/widget/src/websocket.status.test.js
 
 diff --git a/cmd/chat.go b/cmd/chat.go
-index c23872bc..0ff19850 100644
+index bf93a8b9..e4ce8155 100644
 --- a/cmd/chat.go
 +++ b/cmd/chat.go
-@@ -616,6 +616,9 @@ func handleChatSubmitHandoffForm(r *fastglue.Request) error {
+@@ -619,6 +619,9 @@ func handleChatSubmitHandoffForm(r *fastglue.Request) error {
  	if err != nil {
  		return sendErrorEnvelope(r, err)
  	}
@@ -46,7 +46,7 @@ index c23872bc..0ff19850 100644
  	config, err := getWidgetConfig(r)
  	if err != nil {
  		return sendErrorEnvelope(r, envelope.NewError(envelope.GeneralError, app.i18n.T("globals.messages.somethingWentWrong"), nil))
-@@ -1455,22 +1458,12 @@ func getSessionDuration(config livechat.Config) time.Duration {
+@@ -1462,22 +1465,12 @@ func getSessionDuration(config livechat.Config) time.Duration {
  	return d
  }
  
@@ -75,10 +75,10 @@ index c23872bc..0ff19850 100644
  	return nil
  }
 diff --git a/cmd/handlers.go b/cmd/handlers.go
-index 95541f57..45b927be 100644
+index 482b95f9..35d6b139 100644
 --- a/cmd/handlers.go
 +++ b/cmd/handlers.go
-@@ -397,6 +397,7 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
+@@ -396,6 +396,7 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
  	g.GET("/api/v1/widget/chat/conversations/{uuid}/transcript", rateLimit(widgetAuth(handleWidgetTranscript), "widget"))
  	g.POST("/api/v1/widget/chat/conversations/{uuid}/message", rateLimit(widgetAuth(handleChatSendMessage), "widget"))
  	g.POST("/api/v1/widget/chat/conversations/{uuid}/handoff-form", rateLimit(widgetAuth(handleChatSubmitHandoffForm), "widget"))
@@ -445,10 +445,10 @@ index 00000000..4fe393a6
 +  })
 +})
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index 1bbb1a2c..f4c74a7f 100644
+index c42d5b6f..20d4d685 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -1873,6 +1873,11 @@
+@@ -1851,6 +1851,11 @@
    "widget.campaignUrlLimit": "Add up to 20 page patterns.",
    "widget.campaignsHint": "Show a message on matching pages before the chat is opened. A conversation is created only when someone replies to it.",
    "widget.conversationClosed": "This conversation has been closed",
@@ -461,10 +461,10 @@ index 1bbb1a2c..f4c74a7f 100644
    "widget.deletedCampaign": "Deleted message",
    "widget.dismissPreviews": "Dismiss all previews",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index 08453fbe..17198a12 100644
+index 3e2c0343..495051d3 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -1055,6 +1055,11 @@
+@@ -1013,6 +1013,11 @@
    "webhook.sendTest": "Enviar prueba",
    "webhook.sentSuccessfully": "Webhook enviado correctamente",
    "widget.conversationClosed": "Esta conversación ha sido cerrada",
@@ -477,10 +477,10 @@ index 08453fbe..17198a12 100644
    "widget.prechatForm.startChat": "Iniciar chat",
    "conversationStatus.fixedName": "El nombre del estado no se puede cambiar después de crearlo.",
 diff --git a/internal/conversation/conversation.go b/internal/conversation/conversation.go
-index 82b4565b..e8ce6ed1 100644
+index c37fcc8d..757de70c 100644
 --- a/internal/conversation/conversation.go
 +++ b/internal/conversation/conversation.go
-@@ -796,14 +796,15 @@ func (c *Manager) GetConversations(viewingUserID, userID int, teamIDs []int, lis
+@@ -797,14 +797,15 @@ func (c *Manager) GetConversations(viewingUserID, userID int, teamIDs []int, lis
  
  // ReOpenConversation reopens a conversation if it's snoozed, resolved or closed.
  func (c *Manager) ReOpenConversation(conversationUUID string, actor umodels.User) (bool, error) {
@@ -519,7 +519,7 @@ index 82b4565b..e8ce6ed1 100644
  }
  
 diff --git a/internal/conversation/queries.sql b/internal/conversation/queries.sql
-index 9a5dc51d..451f62e7 100644
+index e3a7e578..97769f19 100644
 --- a/internal/conversation/queries.sql
 +++ b/internal/conversation/queries.sql
 @@ -2,7 +2,8 @@
@@ -532,7 +532,7 @@ index 9a5dc51d..451f62e7 100644
  
  -- name: insert-conversation
  -- $11 = rate limit window start (timestamptz), $12 = max conversations (0 = unlimited)
-@@ -823,7 +824,7 @@ WHERE
+@@ -839,7 +840,7 @@ WHERE
    AND status_id IN (
      SELECT id FROM conversation_statuses WHERE name NOT IN ('Open')
    )

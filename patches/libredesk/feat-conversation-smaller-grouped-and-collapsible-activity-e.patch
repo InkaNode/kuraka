@@ -41,13 +41,13 @@ index dbcb9fd0..b76260b4 100644
  	app.Lock()
  	oldLang := ko.String("app.lang")
 diff --git a/frontend/apps/main/src/features/admin/general/GeneralSettingForm.vue b/frontend/apps/main/src/features/admin/general/GeneralSettingForm.vue
-index 18031ca6..a93a102e 100644
+index 4455df84..7e55fb09 100644
 --- a/frontend/apps/main/src/features/admin/general/GeneralSettingForm.vue
 +++ b/frontend/apps/main/src/features/admin/general/GeneralSettingForm.vue
-@@ -105,6 +105,22 @@
-           />
-         </FormItem>
-       </FormField>
+@@ -114,6 +114,22 @@
+           </FormItem>
+         </FormField>
+       </FormGrid>
 +      <FormGrid class="mt-5">
 +        <FormField
 +          v-slot="{ field }"
@@ -68,15 +68,15 @@ index 18031ca6..a93a102e 100644
      <fieldset class="min-w-0">
        <legend :class="SECTION_HEADING_CLASS">{{ t('globals.terms.branding') }}</legend>
 diff --git a/frontend/apps/main/src/features/admin/general/formSchema.js b/frontend/apps/main/src/features/admin/general/formSchema.js
-index 50895b47..ced044c9 100644
+index f7b5bbd6..365a3547 100644
 --- a/frontend/apps/main/src/features/admin/general/formSchema.js
 +++ b/frontend/apps/main/src/features/admin/general/formSchema.js
-@@ -40,5 +40,11 @@ export const createFormSchema = (t) => z.object({
-       message: t('admin.general.maxAllowedFileUploadSize.valid')
+@@ -41,5 +41,11 @@ export const createFormSchema = (t) => z.object({
      }),
    allowed_file_upload_extensions: z.array(z.string()).nullable().optional().default([]),
--  show_conversation_subject: z.boolean().optional()
-+  show_conversation_subject: z.boolean().optional(),
+   show_conversation_subject: z.boolean().optional(),
+-  block_assign_away_reassigning: z.boolean().optional()
++  block_assign_away_reassigning: z.boolean().optional(),
 +  activity_collapse_after: z
 +    .number()
 +    .int({ message: t('admin.general.activityCollapseAfter.valid') })
@@ -217,7 +217,7 @@ index 7c1cdc1e..c2fb8d38 100644
    })
  })
 diff --git a/frontend/cypress/e2e/ui/generalSettingsForm.cy.js b/frontend/cypress/e2e/ui/generalSettingsForm.cy.js
-index cd40883e..1a54c29d 100644
+index a8443786..6ddac6cf 100644
 --- a/frontend/cypress/e2e/ui/generalSettingsForm.cy.js
 +++ b/frontend/cypress/e2e/ui/generalSettingsForm.cy.js
 @@ -14,7 +14,8 @@ describe('General settings form', () => {
@@ -231,7 +231,7 @@ index cd40883e..1a54c29d 100644
  
    let original
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index a734ac11..56946043 100644
+index b2728424..70a4c3b1 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
 @@ -257,6 +257,9 @@
@@ -243,8 +243,8 @@ index a734ac11..56946043 100644
 +  "admin.general.activityCollapseAfter.valid": "Enter a number between 1 and 50",
    "admin.general.allowedFileUploadExtensions": "Allowed file upload extensions",
    "admin.general.allowedFileUploadExtensions.description": "Use `*` to permit all file types. For example: `jpg, png, pdf`",
-   "admin.general.businessHours.placeholder": "Select business hours",
-@@ -753,6 +756,8 @@
+   "admin.general.blockAssignAwayReassigning": "Block assigning conversations to agents who are away and reassigning",
+@@ -762,6 +765,8 @@
    "contextLink.tokenExpiryHelp": "The external app should reject tokens older than this. Included as 'exp' (expiry timestamp) inside the encrypted token.",
    "contextLink.urlTemplate": "URL template",
    "contextLink.urlTemplateHelp": "{'{{token}}'} is a base64-encoded AES-256-GCM encrypted blob containing all contact and agent fields (requires secret). Individual variables like {'{{email}}'}, {'{{phone}}'}, {'{{external_user_id}}'}, {'{{contact_id}}'}, {'{{first_name}}'}, {'{{last_name}}'}, {'{{conversation_uuid}}'} are passed as plain text.",
@@ -254,7 +254,7 @@ index a734ac11..56946043 100644
    "conversation.allLoaded": "All conversations loaded",
    "conversation.assignSelfAction": "Assign to me",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index b1c3ad2a..5cbcba17 100644
+index 384c948e..54fd5433 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
 @@ -106,6 +106,9 @@
@@ -267,7 +267,7 @@ index b1c3ad2a..5cbcba17 100644
    "admin.general.allowedFileUploadExtensions": "Extensiones de carga de archivo permitidas",
    "admin.general.allowedFileUploadExtensions.description": "Usa `*` para permitir todos los tipos de archivo. Por ejemplo: `jpg, png, pdf`",
    "admin.general.businessHours.placeholder": "Seleccionar horario de atención",
-@@ -456,6 +459,8 @@
+@@ -457,6 +460,8 @@
    "contextLink.tokenExpiryHelp": "La aplicación externa debe rechazar los tokens más antiguos que este. Se incluye como «exp» (marca de tiempo de caducidad) dentro del token cifrado.",
    "contextLink.urlTemplate": "Plantilla de URL",
    "contextLink.urlTemplateHelp": "{'{{token}}'} es un blob cifrado con AES-256-GCM codificado en base64 que contiene todos los campos del contacto y del agente (requiere secreto). Las variables individuales como {'{{email}}'}, {'{{phone}}'}, {'{{external_user_id}}'}, {'{{contact_id}}'}, {'{{first_name}}'}, {'{{last_name}}'}, {'{{conversation_uuid}}'} se pasan como texto plano.",
@@ -292,25 +292,25 @@ index b7e9c121..bb917cff 100644
  		return err
  	}
 diff --git a/internal/setting/models/models.go b/internal/setting/models/models.go
-index 6bd03372..df9fb182 100644
+index 7feca7ae..b7c9271a 100644
 --- a/internal/setting/models/models.go
 +++ b/internal/setting/models/models.go
-@@ -11,6 +11,7 @@ type General struct {
- 	Timezone                    string   `json:"app.timezone"`
+@@ -12,6 +12,7 @@ type General struct {
  	BusinessHoursID             string   `json:"app.business_hours_id"`
  	ShowConversationSubject     bool     `json:"app.show_conversation_subject"`
+ 	BlockAssignAwayReassigning  bool     `json:"app.block_assign_away_reassigning"`
 +	ActivityCollapseAfter       int      `json:"app.activity_collapse_after"`
  }
  
  type EmailNotification struct {
 diff --git a/schema.sql b/schema.sql
-index c6f350ef..92555d9d 100644
+index e1403f7a..4af56493 100644
 --- a/schema.sql
 +++ b/schema.sql
-@@ -1121,6 +1121,7 @@ VALUES
- 	('app.timezone', '"Asia/Kolkata"'::jsonb),
+@@ -1130,6 +1130,7 @@ VALUES
  	('app.business_hours_id', '""'::jsonb),
  	('app.show_conversation_subject', 'true'::jsonb),
+ 	('app.block_assign_away_reassigning', 'false'::jsonb),
 +	('app.activity_collapse_after', '2'::jsonb),
  	('ai_agent.faq_learning_enabled', 'false'::jsonb),
      ('notification.email.username', '"admin@yourcompany.com"'::jsonb),
