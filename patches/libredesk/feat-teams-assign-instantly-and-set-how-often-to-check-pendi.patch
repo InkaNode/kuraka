@@ -27,7 +27,7 @@ Kuraka-Missing-Es: Las conversaciones esperan hasta 5 minutos antes de asignarse
  i18n/en-US.json                               |  15 ++
  i18n/es-ES.json                               |  15 ++
  internal/autoassigner/autoassigner.go         | 169 ++++++++++++++----
- internal/autoassigner/autoassigner_test.go    |  85 +++++++++
+ internal/autoassigner/autoassigner_test.go    |  92 ++++++++--
  internal/conversation/conversation.go         |  10 ++
  internal/kuraka/migrate.go                    |   6 +
  internal/setting/models/models.go             |   2 +
@@ -35,15 +35,14 @@ Kuraka-Missing-Es: Las conversaciones esperan hasta 5 minutos antes de asignarse
  internal/team/queries.sql                     |  10 +-
  internal/team/team.go                         |   8 +-
  schema.sql                                    |   2 +
- 22 files changed, 406 insertions(+), 62 deletions(-)
+ 22 files changed, 401 insertions(+), 74 deletions(-)
  create mode 100644 frontend/apps/main/src/features/admin/teams/autoAssignIntervals.js
- create mode 100644 internal/autoassigner/autoassigner_test.go
 
 diff --git a/cmd/init.go b/cmd/init.go
-index 71aaac51..bef93ab1 100644
+index 419b0402..da9201bd 100644
 --- a/cmd/init.go
 +++ b/cmd/init.go
-@@ -665,12 +665,12 @@ func initAutomationEngine(db *sqlx.DB, i18n *i18n.I18n) *automation.Engine {
+@@ -672,12 +672,12 @@ func initAutomationEngine(db *sqlx.DB, i18n *i18n.I18n) *automation.Engine {
  }
  
  // initAutoAssigner initializes the auto assigner.
@@ -59,10 +58,10 @@ index 71aaac51..bef93ab1 100644
  		log.Fatalf("error initializing auto assigner: %v", err)
  	}
 diff --git a/cmd/main.go b/cmd/main.go
-index f705ba6a..7397594a 100644
+index 4c01c1b1..f88dae97 100644
 --- a/cmd/main.go
 +++ b/cmd/main.go
-@@ -241,7 +241,6 @@ func main() {
+@@ -242,7 +242,6 @@ func main() {
  	}
  
  	var (
@@ -70,16 +69,16 @@ index f705ba6a..7397594a 100644
  		unsnoozeInterval            = ko.MustDuration("conversation.unsnooze_interval")
  		draftRetentionDuration      = cmp.Or(ko.Duration("conversation.draft_retention_duration"), 360*time.Hour)
  		automationWorkers           = ko.MustInt("automation.worker_count")
-@@ -280,7 +279,7 @@ func main() {
+@@ -281,7 +280,7 @@ func main() {
  		conversation                = initConversations(i18n, sla, status, priority, wsHub, db, inbox, user, team, media, settings, csat, automation, template, webhook, notifDispatcher)
  		aiAgent                     = initAIAgent(db, i18n, ai, conversation, inbox, media, settings, user, notifier, rdb)
  		helpCenter                  = initHelpCenter(db, i18n, ai)
 -		autoassigner                = initAutoAssigner(team, user, conversation)
 +		autoassigner                = initAutoAssigner(team, user, conversation, settings)
- 		rateLimiter                 = initRateLimit(rdb)
+ 		rateLimiter                 = initRateLimit(rdb, ko.String("app.server.client_ip_header"))
  	)
  
-@@ -293,6 +292,7 @@ func main() {
+@@ -294,6 +293,7 @@ func main() {
  	}
  	automation.SetSystemUserID(systemUser.ID)
  	conversation.SetAIAgent(aiAgent)
@@ -87,8 +86,8 @@ index f705ba6a..7397594a 100644
  
  	waClient := initWhatsAppClient()
  	waTemplates := initWhatsAppTemplates(db, i18n, waClient, inbox)
-@@ -300,7 +300,7 @@ func main() {
- 	conversation.SetArticleReferenceStore(helpCenter)
+@@ -307,7 +307,7 @@ func main() {
+ 	}
  
  	go automation.Run(ctx, automationWorkers)
 -	go autoassigner.Run(ctx, autoAssignInterval)
@@ -111,18 +110,18 @@ index 7651b8a4..3ec2963c 100644
  	app.Lock()
  	oldLang := ko.String("app.lang")
 diff --git a/cmd/teams.go b/cmd/teams.go
-index 274e53ff..25519e40 100644
+index da872201..34f52414 100644
 --- a/cmd/teams.go
 +++ b/cmd/teams.go
 @@ -72,7 +72,10 @@ func handleCreateTeam(r *fastglue.Request) error {
  	if req.Weight < 0 || req.Weight > 1000 {
  		return sendErrorEnvelope(r, envelope.NewError(envelope.InputError, app.i18n.T("kuraka.teamWeightRange"), nil))
  	}
--	createdTeam, err := app.team.Create(req.Name, req.Timezone, req.ConversationAssignmentType, req.BusinessHoursID, req.SLAPolicyID, req.Emoji.String, req.MaxAutoAssignedConversations, req.Weight, req.KeepAssignee)
+-	createdTeam, err := app.team.Create(req.Name, req.Timezone, req.ConversationAssignmentType, req.BusinessHoursID, req.SLAPolicyID, req.Emoji.String, req.MaxAutoAssignedConversations, req.SkipOfflineAgents, req.Weight, req.KeepAssignee)
 +	if req.AutoAssignInterval.Valid && (req.AutoAssignInterval.Int < 10 || req.AutoAssignInterval.Int > 3600) {
 +		return sendErrorEnvelope(r, envelope.NewError(envelope.InputError, app.i18n.T("admin.general.autoAssignInterval.valid"), nil))
 +	}
-+	createdTeam, err := app.team.Create(req.Name, req.Timezone, req.ConversationAssignmentType, req.BusinessHoursID, req.SLAPolicyID, req.Emoji.String, req.MaxAutoAssignedConversations, req.Weight, req.KeepAssignee, req.AutoAssignInstant, req.AutoAssignInterval)
++	createdTeam, err := app.team.Create(req.Name, req.Timezone, req.ConversationAssignmentType, req.BusinessHoursID, req.SLAPolicyID, req.Emoji.String, req.MaxAutoAssignedConversations, req.SkipOfflineAgents, req.Weight, req.KeepAssignee, req.AutoAssignInstant, req.AutoAssignInterval)
  	if err != nil {
  		return sendErrorEnvelope(r, err)
  	}
@@ -130,19 +129,19 @@ index 274e53ff..25519e40 100644
  	if req.Weight < 0 || req.Weight > 1000 {
  		return sendErrorEnvelope(r, envelope.NewError(envelope.InputError, app.i18n.T("kuraka.teamWeightRange"), nil))
  	}
--	updatedTeam, err := app.team.Update(id, req.Name, req.Timezone, req.ConversationAssignmentType, req.BusinessHoursID, req.SLAPolicyID, req.Emoji.String, req.MaxAutoAssignedConversations, req.Weight, req.KeepAssignee)
+-	updatedTeam, err := app.team.Update(id, req.Name, req.Timezone, req.ConversationAssignmentType, req.BusinessHoursID, req.SLAPolicyID, req.Emoji.String, req.MaxAutoAssignedConversations, req.SkipOfflineAgents, req.Weight, req.KeepAssignee)
 +	if req.AutoAssignInterval.Valid && (req.AutoAssignInterval.Int < 10 || req.AutoAssignInterval.Int > 3600) {
 +		return sendErrorEnvelope(r, envelope.NewError(envelope.InputError, app.i18n.T("admin.general.autoAssignInterval.valid"), nil))
 +	}
-+	updatedTeam, err := app.team.Update(id, req.Name, req.Timezone, req.ConversationAssignmentType, req.BusinessHoursID, req.SLAPolicyID, req.Emoji.String, req.MaxAutoAssignedConversations, req.Weight, req.KeepAssignee, req.AutoAssignInstant, req.AutoAssignInterval)
++	updatedTeam, err := app.team.Update(id, req.Name, req.Timezone, req.ConversationAssignmentType, req.BusinessHoursID, req.SLAPolicyID, req.Emoji.String, req.MaxAutoAssignedConversations, req.SkipOfflineAgents, req.Weight, req.KeepAssignee, req.AutoAssignInstant, req.AutoAssignInterval)
  	if err != nil {
  		return sendErrorEnvelope(r, err)
  	}
 diff --git a/config.sample.toml b/config.sample.toml
-index 3253b124..f171d6dc 100644
+index 57ac7057..120326f1 100644
 --- a/config.sample.toml
 +++ b/config.sample.toml
-@@ -135,10 +135,6 @@ max_steps = 6
+@@ -140,10 +140,6 @@ max_steps = 6
  # Conversation messages sent to the model as history. (5-100)
  max_history_messages = 30
  
@@ -154,10 +153,10 @@ index 3253b124..f171d6dc 100644
  # Number of webhook delivery workers
  workers = 5
 diff --git a/frontend/apps/main/src/features/admin/general/GeneralSettingForm.vue b/frontend/apps/main/src/features/admin/general/GeneralSettingForm.vue
-index af829e0c..5cdee420 100644
+index b3728799..d3d8164c 100644
 --- a/frontend/apps/main/src/features/admin/general/GeneralSettingForm.vue
 +++ b/frontend/apps/main/src/features/admin/general/GeneralSettingForm.vue
-@@ -141,7 +141,38 @@
+@@ -150,7 +150,38 @@
              <FormMessage />
            </FormItem>
          </FormField>
@@ -196,7 +195,7 @@ index af829e0c..5cdee420 100644
      </fieldset>
      <fieldset class="min-w-0">
        <legend :class="SECTION_HEADING_CLASS">{{ t('globals.terms.branding') }}</legend>
-@@ -255,6 +286,7 @@ import { timeZones } from '@main/constants/timezones.js'
+@@ -265,6 +296,7 @@ import ComboBox from '@shared-ui/components/ui/combobox/ComboBox.vue'
  import { useI18n } from 'vue-i18n'
  import SwitchField from '@shared-ui/components/SwitchField.vue'
  import api from '@main/api/index.js'
@@ -205,10 +204,10 @@ index af829e0c..5cdee420 100644
  const emitter = useEmitter()
  const { t } = useI18n()
 diff --git a/frontend/apps/main/src/features/admin/general/formSchema.js b/frontend/apps/main/src/features/admin/general/formSchema.js
-index d70815e9..3fa6aa05 100644
+index 90f72762..e30bef35 100644
 --- a/frontend/apps/main/src/features/admin/general/formSchema.js
 +++ b/frontend/apps/main/src/features/admin/general/formSchema.js
-@@ -47,5 +47,12 @@ export const createFormSchema = (t) => z.object({
+@@ -48,5 +48,12 @@ export const createFormSchema = (t) => z.object({
      .min(1, { message: t('admin.general.activityCollapseAfter.valid') })
      .max(50, { message: t('admin.general.activityCollapseAfter.valid') })
      .optional(),
@@ -223,12 +222,12 @@ index d70815e9..3fa6aa05 100644
 +    .optional()
  })
 diff --git a/frontend/apps/main/src/features/admin/teams/TeamForm.vue b/frontend/apps/main/src/features/admin/teams/TeamForm.vue
-index d386d462..03feb968 100644
+index 9ed0006b..83c32d29 100644
 --- a/frontend/apps/main/src/features/admin/teams/TeamForm.vue
 +++ b/frontend/apps/main/src/features/admin/teams/TeamForm.vue
-@@ -145,6 +145,52 @@
-       </FormField>
-     </FormGrid>
+@@ -154,6 +154,52 @@
+       </FormItem>
+     </FormField>
  
 +    <FormGrid v-if="form.values.conversation_assignment_type === 'Round robin'" class="team-settings-grid">
 +      <FormField v-slot="{ componentField }" name="auto_assign_instant">
@@ -279,7 +278,7 @@ index d386d462..03feb968 100644
      <FormField v-slot="{ componentField, handleChange }" name="keep_assignee">
        <FormItem>
          <SwitchField
-@@ -169,6 +215,7 @@ import { Button } from '@shared-ui/components/ui/button/index.js'
+@@ -178,6 +224,7 @@ import { Button } from '@shared-ui/components/ui/button/index.js'
  import { useForm } from 'vee-validate'
  import { toTypedSchema } from '@vee-validate/zod'
  import { createTeamFormSchema } from './teamFormSchema.js'
@@ -287,7 +286,7 @@ index d386d462..03feb968 100644
  import {
    Select,
    SelectContent,
-@@ -226,7 +273,7 @@ const submitLabel = computed(() => {
+@@ -236,7 +283,7 @@ const submitLabel = computed(() => {
  const DEFAULT_TEAM_EMOJI = '👥'
  
  const form = useForm({
@@ -296,7 +295,7 @@ index d386d462..03feb968 100644
    validationSchema: toTypedSchema(createTeamFormSchema(t))
  })
  
-@@ -265,7 +312,9 @@ const onSubmit = form.handleSubmit((values) => {
+@@ -275,7 +322,9 @@ const onSubmit = form.handleSubmit((values) => {
    props.submitForm({
      ...values,
      business_hours_id: values.business_hours_id > 0 ? values.business_hours_id : null,
@@ -307,7 +306,7 @@ index d386d462..03feb968 100644
    })
  })
  
-@@ -273,7 +322,16 @@ watch(
+@@ -283,7 +332,16 @@ watch(
    () => props.initialValues,
    (newValues) => {
      if (Object.keys(newValues).length === 0) return
@@ -338,11 +337,11 @@ index 00000000..9aa4610c
 +    label: s < 60 ? t('kuraka.seconds', { n: s }) : s < 3600 ? t('kuraka.minutes', s / 60) : t('kuraka.hour')
 +  }))
 diff --git a/frontend/apps/main/src/features/admin/teams/teamFormSchema.js b/frontend/apps/main/src/features/admin/teams/teamFormSchema.js
-index 0f26b494..ff7aabf2 100644
+index de61c155..482b2ec2 100644
 --- a/frontend/apps/main/src/features/admin/teams/teamFormSchema.js
 +++ b/frontend/apps/main/src/features/admin/teams/teamFormSchema.js
-@@ -14,6 +14,8 @@ export const createTeamFormSchema = (t) => z.object({
-   max_auto_assigned_conversations: z.coerce.number().default(0),
+@@ -15,6 +15,8 @@ export const createTeamFormSchema = (t) => z.object({
+   skip_offline_agents: z.boolean().default(false),
    weight: z.coerce.number().int().min(0).max(1000).default(0),
    keep_assignee: z.boolean().default(false),
 +  auto_assign_instant: z.enum(['general', 'yes', 'no']).default('general'),
@@ -351,7 +350,7 @@ index 0f26b494..ff7aabf2 100644
    business_hours_id: z.number().optional().nullable(),
    sla_policy_id: z.number().optional().nullable(),
 diff --git a/frontend/cypress/e2e/ui/generalSettingsForm.cy.js b/frontend/cypress/e2e/ui/generalSettingsForm.cy.js
-index 83fa6030..f7cba87a 100644
+index d9975a30..dfe33356 100644
 --- a/frontend/cypress/e2e/ui/generalSettingsForm.cy.js
 +++ b/frontend/cypress/e2e/ui/generalSettingsForm.cy.js
 @@ -16,7 +16,9 @@ describe('General settings form', () => {
@@ -366,13 +365,13 @@ index 83fa6030..f7cba87a 100644
  
    let original
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index 0224fd99..be55b7bd 100644
+index 6da75a11..af4e0aeb 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -271,6 +271,11 @@
-   "admin.general.keepAssigneeOnTeamChange.valid": "Choose one of the options",
-   "admin.general.allowedFileUploadExtensions": "Allowed file upload extensions",
+@@ -273,6 +273,11 @@
    "admin.general.allowedFileUploadExtensions.description": "Use `*` to permit all file types. For example: `jpg, png, pdf`",
+   "admin.general.blockAssignAwayReassigning": "Block assigning conversations to agents who are away and reassigning",
+   "admin.general.blockAssignAwayReassigning.description": "Agents who are only away can still be assigned conversations.",
 +  "admin.general.autoAssignInstant": "Assign instantly",
 +  "admin.general.autoAssignInstant.description": "Round robin teams give a conversation to an agent as soon as it reaches the team. Each team can change this.",
 +  "admin.general.autoAssignInterval": "Check pending conversations every",
@@ -381,7 +380,7 @@ index 0224fd99..be55b7bd 100644
    "admin.general.businessHours.placeholder": "Select business hours",
    "admin.general.faviconURL": "Favicon URL",
    "admin.general.faviconURL.valid": "Favicon URL should be a valid URL",
-@@ -1579,12 +1584,15 @@
+@@ -1597,12 +1602,15 @@
    "kuraka.displayAs": "Display as",
    "kuraka.expandSidebar": "Expand sidebar",
    "kuraka.groupByWeight": "Group by weight",
@@ -397,7 +396,7 @@ index 0224fd99..be55b7bd 100644
    "kuraka.selectConditionTag": "Select the tag for the condition",
    "kuraka.showAll": "Show all",
    "kuraka.sortManual": "My order (drag)",
-@@ -1592,6 +1600,13 @@
+@@ -1610,6 +1618,13 @@
    "kuraka.sortTeamInboxes": "Sort team inboxes",
    "kuraka.sortWeight": "By weight",
    "kuraka.switchInbox": "Switch inbox",
@@ -412,7 +411,7 @@ index 0224fd99..be55b7bd 100644
    "kuraka.teamKeepAssigneeHelp": "When a conversation moves to this team, its assigned agent stays. Admin → General sets whether the previous team must also have this on.",
    "kuraka.teamWeight": "Weight",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index 310933c4..5055b22c 100644
+index 5c51847b..d621e48a 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
 @@ -112,6 +112,11 @@
@@ -427,7 +426,7 @@ index 310933c4..5055b22c 100644
    "admin.general.keepAssigneeOnTeamChange": "Mantener al agente asignado al cambiar de equipo",
    "admin.general.keepAssigneeOnTeamChange.bothTeams": "Cuando ambos equipos lo tienen activado",
    "admin.general.keepAssigneeOnTeamChange.description": "Activa Mantener al agente asignado en cada equipo que deba mantenerlo.",
-@@ -845,12 +850,15 @@
+@@ -844,12 +849,15 @@
    "kuraka.displayAs": "Mostrar como",
    "kuraka.expandSidebar": "Expandir barra",
    "kuraka.groupByWeight": "Agrupar por peso",
@@ -443,7 +442,7 @@ index 310933c4..5055b22c 100644
    "kuraka.selectConditionTag": "Elige la etiqueta de la condición",
    "kuraka.showAll": "Mostrar todo",
    "kuraka.sortManual": "Mi orden (arrastrar)",
-@@ -858,6 +866,13 @@
+@@ -857,6 +865,13 @@
    "kuraka.sortTeamInboxes": "Ordenar bandejas de equipo",
    "kuraka.sortWeight": "Por peso",
    "kuraka.switchInbox": "Cambiar de buzón",
@@ -458,7 +457,7 @@ index 310933c4..5055b22c 100644
    "kuraka.teamKeepAssigneeHelp": "Cuando una conversación pasa a este equipo, su agente asignado se queda. Admin → General define si el equipo anterior también debe tenerlo activado.",
    "kuraka.teamWeight": "Peso",
 diff --git a/internal/autoassigner/autoassigner.go b/internal/autoassigner/autoassigner.go
-index 943219f7..1bb37330 100644
+index f805369d..fdc1edbf 100644
 --- a/internal/autoassigner/autoassigner.go
 +++ b/internal/autoassigner/autoassigner.go
 @@ -3,6 +3,7 @@ package autoassigner
@@ -699,7 +698,7 @@ index 943219f7..1bb37330 100644
  	for _, team := range teams {
  		if team.ConversationAssignmentType != AssignmentTypeRoundRobin {
  			continue
-@@ -189,12 +282,11 @@ func (e *Engine) populateTeamBalancer() error {
+@@ -195,12 +288,11 @@ func (e *Engine) populateTeamBalancer() error {
  		// Set max auto assigned conversations for the team
  		e.teamMaxAutoAssignments[team.ID] = team.MaxAutoAssignedConversations
  	}
@@ -714,7 +713,7 @@ index 943219f7..1bb37330 100644
  	unassignedConversations, err := e.conversationStore.GetUnassignedConversations()
  	if err != nil {
  		return fmt.Errorf("fetching unassigned conversations: %w", err)
-@@ -206,6 +298,9 @@ func (e *Engine) assignConversations() error {
+@@ -212,6 +304,9 @@ func (e *Engine) assignConversations() error {
  
  	for _, conv := range unassignedConversations {
  		teamID := conv.AssignedTeamID.Int
@@ -725,24 +724,67 @@ index 943219f7..1bb37330 100644
  		poolSize := e.poolSize(teamID)
  
 diff --git a/internal/autoassigner/autoassigner_test.go b/internal/autoassigner/autoassigner_test.go
-new file mode 100644
-index 00000000..7e66e993
---- /dev/null
+index 494afeb0..5d14179b 100644
+--- a/internal/autoassigner/autoassigner_test.go
 +++ b/internal/autoassigner/autoassigner_test.go
-@@ -0,0 +1,85 @@
-+package autoassigner
-+
-+import (
-+	"testing"
+@@ -4,10 +4,12 @@ import (
+ 	"io"
+ 	"sort"
+ 	"testing"
 +	"time"
-+
-+	"github.com/abhinavxd/libredesk/internal/conversation/models"
-+	tmodels "github.com/abhinavxd/libredesk/internal/team/models"
-+	umodels "github.com/abhinavxd/libredesk/internal/user/models"
+ 
+ 	"github.com/abhinavxd/libredesk/internal/conversation/models"
+ 	tmodels "github.com/abhinavxd/libredesk/internal/team/models"
+ 	umodels "github.com/abhinavxd/libredesk/internal/user/models"
 +	"github.com/jmoiron/sqlx/types"
-+	"github.com/volatiletech/null/v9"
-+	"github.com/zerodha/logf"
-+)
+ 	"github.com/mr-karan/balance"
+ 	"github.com/volatiletech/null/v9"
+ 	"github.com/zerodha/logf"
+@@ -63,10 +65,8 @@ func TestPopulateTeamBalancerSkipOfflineAgents(t *testing.T) {
+ 				members: map[int][]tmodels.TeamMember{10: members},
+ 			}
+ 			lo := logf.New(logf.Opts{Writer: io.Discard})
+-			e, _ := New(store, nil, umodels.User{}, &lo)
+-			if err := e.populateTeamBalancer(); err != nil {
+-				t.Fatal(err)
+-			}
++			e, _ := New(store, nil, nil, umodels.User{}, &lo)
++			e.populateTeamBalancer(store.teams)
+ 			got := e.roundRobinBalancer[10].ItemIDs()
+ 			sort.Strings(got)
+ 			if len(got) != len(tc.want) {
+@@ -87,15 +87,11 @@ func TestPopulateTeamBalancerRemovesAgentWhoGoesOffline(t *testing.T) {
+ 		members: map[int][]tmodels.TeamMember{10: {{ID: 1, AvailabilityStatus: umodels.Online}}},
+ 	}
+ 	lo := logf.New(logf.Opts{Writer: io.Discard})
+-	e, _ := New(store, nil, umodels.User{}, &lo)
+-	if err := e.populateTeamBalancer(); err != nil {
+-		t.Fatal(err)
+-	}
++	e, _ := New(store, nil, nil, umodels.User{}, &lo)
++	e.populateTeamBalancer(store.teams)
+ 
+ 	store.members[10][0].AvailabilityStatus = umodels.Offline
+-	if err := e.populateTeamBalancer(); err != nil {
+-		t.Fatal(err)
+-	}
++	e.populateTeamBalancer(store.teams)
+ 	if got := e.roundRobinBalancer[10].ItemIDs(); len(got) != 0 {
+ 		t.Fatalf("pool = %v, want empty", got)
+ 	}
+@@ -124,7 +120,7 @@ func TestAssignmentOnlyCountsWhenTeamHasLimit(t *testing.T) {
+ 				conversationStore:      store,
+ 				lo:                     &lo,
+ 			}
+-			if err := engine.assignConversations(); err != nil {
++			if err := engine.assignConversations(map[int]bool{1: true}); err != nil {
+ 				t.Fatal(err)
+ 			}
+ 			if store.countCalls != tt.wantCalls || store.claims != tt.wantClaims {
+@@ -133,3 +129,75 @@ func TestAssignmentOnlyCountsWhenTeamHasLimit(t *testing.T) {
+ 		})
+ 	}
+ }
 +
 +type fakeStore struct {
 +	teams   []tmodels.Team
@@ -816,7 +858,7 @@ index 00000000..7e66e993
 +	}
 +}
 diff --git a/internal/conversation/conversation.go b/internal/conversation/conversation.go
-index ece67d0f..f71d831d 100644
+index 833602f9..d048ffb7 100644
 --- a/internal/conversation/conversation.go
 +++ b/internal/conversation/conversation.go
 @@ -109,6 +109,8 @@ type Manager struct {
@@ -840,7 +882,7 @@ index ece67d0f..f71d831d 100644
  // SetAIAgent wires the AI agent engine after construction to avoid an import cycle.
  func (c *Manager) SetAIAgent(e AIAgentEngine) {
  	c.aiAgent = e
-@@ -997,6 +1004,9 @@ func (c *Manager) UpdateConversationTeamAssignee(uuid string, teamID int, actor
+@@ -1031,6 +1038,9 @@ func (c *Manager) UpdateConversationTeamAssignee(uuid string, teamID int, actor
  		"assigned_team_id": teamID,
  	})
  
@@ -874,11 +916,11 @@ index f08b9915..b385a5d2 100644
  	return tx.Commit()
  }
 diff --git a/internal/setting/models/models.go b/internal/setting/models/models.go
-index 96849d75..d83bd75a 100644
+index e9c3b488..1d89489e 100644
 --- a/internal/setting/models/models.go
 +++ b/internal/setting/models/models.go
-@@ -13,6 +13,8 @@ type General struct {
- 	ShowConversationSubject     bool     `json:"app.show_conversation_subject"`
+@@ -14,6 +14,8 @@ type General struct {
+ 	BlockAssignAwayReassigning  bool     `json:"app.block_assign_away_reassigning"`
  	ActivityCollapseAfter       int      `json:"app.activity_collapse_after"`
  	KeepAssigneeOnTeamChange    string   `json:"app.keep_assignee_on_team_change"`
 +	AutoAssignInstant           bool     `json:"app.auto_assign_instant"`
@@ -887,11 +929,11 @@ index 96849d75..d83bd75a 100644
  
  type EmailNotification struct {
 diff --git a/internal/team/models/models.go b/internal/team/models/models.go
-index 6dfbf83d..8a4195c3 100644
+index 384922be..95743aa7 100644
 --- a/internal/team/models/models.go
 +++ b/internal/team/models/models.go
-@@ -22,6 +22,8 @@ type Team struct {
- 	MaxAutoAssignedConversations int         `db:"max_auto_assigned_conversations" json:"max_auto_assigned_conversations"`
+@@ -23,6 +23,8 @@ type Team struct {
+ 	SkipOfflineAgents            bool        `db:"skip_offline_agents" json:"skip_offline_agents"`
  	Weight                       int         `db:"weight" json:"weight"`
  	KeepAssignee                 bool        `db:"keep_assignee" json:"keep_assignee"`
 +	AutoAssignInstant            null.Bool   `db:"auto_assign_instant" json:"auto_assign_instant"`
@@ -900,26 +942,26 @@ index 6dfbf83d..8a4195c3 100644
  
  type TeamCompact struct {
 diff --git a/internal/team/queries.sql b/internal/team/queries.sql
-index 14a45383..4cf352fc 100644
+index 1b08c691..d9d0a40e 100644
 --- a/internal/team/queries.sql
 +++ b/internal/team/queries.sql
 @@ -1,5 +1,5 @@
  -- name: get-teams
--SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, business_hours_id, sla_policy_id, timezone, weight, keep_assignee from teams order by updated_at desc;
-+SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, business_hours_id, sla_policy_id, timezone, weight, keep_assignee, auto_assign_instant, auto_assign_interval from teams order by updated_at desc;
+-SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, skip_offline_agents, business_hours_id, sla_policy_id, timezone, weight, keep_assignee from teams order by updated_at desc;
++SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, skip_offline_agents, business_hours_id, sla_policy_id, timezone, weight, keep_assignee, auto_assign_instant, auto_assign_interval from teams order by updated_at desc;
  
  -- name: get-teams-compact
- SELECT id, name, emoji from teams where ($1 = '' or name ilike '%' || $1 || '%') order by name limit NULLIF($2, 0) offset $3;
-@@ -8,10 +8,10 @@ SELECT id, name, emoji from teams where ($1 = '' or name ilike '%' || $1 || '%')
+ SELECT id, name, emoji from teams where ($1 = '' or name ilike $4 ESCAPE '\') order by name limit NULLIF($2, 0) offset $3;
+@@ -8,10 +8,10 @@ SELECT id, name, emoji from teams where ($1 = '' or name ilike $4 ESCAPE '\') or
  SELECT id, name, emoji from teams where id = ANY($1) order by name;
  
  -- name: get-user-teams
--SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, business_hours_id, sla_policy_id, timezone, weight, keep_assignee from teams WHERE id IN (SELECT team_id FROM team_members WHERE user_id = $1) order by updated_at desc;
-+SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, business_hours_id, sla_policy_id, timezone, weight, keep_assignee, auto_assign_instant, auto_assign_interval from teams WHERE id IN (SELECT team_id FROM team_members WHERE user_id = $1) order by updated_at desc;
+-SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, skip_offline_agents, business_hours_id, sla_policy_id, timezone, weight, keep_assignee from teams WHERE id IN (SELECT team_id FROM team_members WHERE user_id = $1) order by updated_at desc;
++SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, skip_offline_agents, business_hours_id, sla_policy_id, timezone, weight, keep_assignee, auto_assign_instant, auto_assign_interval from teams WHERE id IN (SELECT team_id FROM team_members WHERE user_id = $1) order by updated_at desc;
  
  -- name: get-team
--SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, business_hours_id, sla_policy_id, timezone, weight, keep_assignee from teams where id = $1;
-+SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, business_hours_id, sla_policy_id, timezone, weight, keep_assignee, auto_assign_instant, auto_assign_interval from teams where id = $1;
+-SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, skip_offline_agents, business_hours_id, sla_policy_id, timezone, weight, keep_assignee from teams where id = $1;
++SELECT id, created_at, updated_at, name, emoji, conversation_assignment_type, max_auto_assigned_conversations, skip_offline_agents, business_hours_id, sla_policy_id, timezone, weight, keep_assignee, auto_assign_instant, auto_assign_interval from teams where id = $1;
  
  -- name: get-team-members
  SELECT u.id, t.id as team_id, u.availability_status
@@ -927,28 +969,28 @@ index 14a45383..4cf352fc 100644
  WHERE t.id = $1 AND u.deleted_at IS NULL AND u.type = 'agent' AND u.enabled = true;
  
  -- name: insert-team
--INSERT INTO teams (name, timezone, conversation_assignment_type, business_hours_id, sla_policy_id, emoji, max_auto_assigned_conversations, weight, keep_assignee) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *;
-+INSERT INTO teams (name, timezone, conversation_assignment_type, business_hours_id, sla_policy_id, emoji, max_auto_assigned_conversations, weight, keep_assignee, auto_assign_instant, auto_assign_interval) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *;
+-INSERT INTO teams (name, timezone, conversation_assignment_type, business_hours_id, sla_policy_id, emoji, max_auto_assigned_conversations, skip_offline_agents, weight, keep_assignee) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *;
++INSERT INTO teams (name, timezone, conversation_assignment_type, business_hours_id, sla_policy_id, emoji, max_auto_assigned_conversations, skip_offline_agents, weight, keep_assignee, auto_assign_instant, auto_assign_interval) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *;
  
  -- name: update-team
--UPDATE teams set name = $2, timezone = $3, conversation_assignment_type = $4, business_hours_id = $5, sla_policy_id = $6, emoji = $7, max_auto_assigned_conversations = $8, weight = $9, keep_assignee = $10, updated_at = now() where id = $1 RETURNING *;
-+UPDATE teams set name = $2, timezone = $3, conversation_assignment_type = $4, business_hours_id = $5, sla_policy_id = $6, emoji = $7, max_auto_assigned_conversations = $8, weight = $9, keep_assignee = $10, auto_assign_instant = $11, auto_assign_interval = $12, updated_at = now() where id = $1 RETURNING *;
+-UPDATE teams set name = $2, timezone = $3, conversation_assignment_type = $4, business_hours_id = $5, sla_policy_id = $6, emoji = $7, max_auto_assigned_conversations = $8, skip_offline_agents = $9, weight = $10, keep_assignee = $11, updated_at = now() where id = $1 RETURNING *;
++UPDATE teams set name = $2, timezone = $3, conversation_assignment_type = $4, business_hours_id = $5, sla_policy_id = $6, emoji = $7, max_auto_assigned_conversations = $8, skip_offline_agents = $9, weight = $10, keep_assignee = $11, auto_assign_instant = $12, auto_assign_interval = $13, updated_at = now() where id = $1 RETURNING *;
  
  -- name: upsert-user-teams
  WITH delete_old_teams AS (
 diff --git a/internal/team/team.go b/internal/team/team.go
-index 4c1bc800..54e72183 100644
+index a07e09f1..b8f022a0 100644
 --- a/internal/team/team.go
 +++ b/internal/team/team.go
 @@ -117,9 +117,9 @@ func (u *Manager) Get(id int) (models.Team, error) {
  }
  
  // Create creates a new team.
--func (u *Manager) Create(name, timezone, conversationAssignmentType string, businessHrsID, slaPolicyID null.Int, emoji string, maxAutoAssignedConversations, weight int, keepAssignee bool) (models.Team, error) {
-+func (u *Manager) Create(name, timezone, conversationAssignmentType string, businessHrsID, slaPolicyID null.Int, emoji string, maxAutoAssignedConversations, weight int, keepAssignee bool, autoAssignInstant null.Bool, autoAssignInterval null.Int) (models.Team, error) {
+-func (u *Manager) Create(name, timezone, conversationAssignmentType string, businessHrsID, slaPolicyID null.Int, emoji string, maxAutoAssignedConversations int, skipOfflineAgents bool, weight int, keepAssignee bool) (models.Team, error) {
++func (u *Manager) Create(name, timezone, conversationAssignmentType string, businessHrsID, slaPolicyID null.Int, emoji string, maxAutoAssignedConversations int, skipOfflineAgents bool, weight int, keepAssignee bool, autoAssignInstant null.Bool, autoAssignInterval null.Int) (models.Team, error) {
  	var team models.Team
--	if err := u.q.InsertTeam.Get(&team, name, timezone, conversationAssignmentType, businessHrsID, slaPolicyID, emoji, maxAutoAssignedConversations, weight, keepAssignee); err != nil {
-+	if err := u.q.InsertTeam.Get(&team, name, timezone, conversationAssignmentType, businessHrsID, slaPolicyID, emoji, maxAutoAssignedConversations, weight, keepAssignee, autoAssignInstant, autoAssignInterval); err != nil {
+-	if err := u.q.InsertTeam.Get(&team, name, timezone, conversationAssignmentType, businessHrsID, slaPolicyID, emoji, maxAutoAssignedConversations, skipOfflineAgents, weight, keepAssignee); err != nil {
++	if err := u.q.InsertTeam.Get(&team, name, timezone, conversationAssignmentType, businessHrsID, slaPolicyID, emoji, maxAutoAssignedConversations, skipOfflineAgents, weight, keepAssignee, autoAssignInstant, autoAssignInterval); err != nil {
  		if dbutil.IsUniqueViolationError(err) {
  			return team, envelope.NewError(envelope.GeneralError, u.i18n.T("errors.alreadyExistsTeam"), nil)
  		}
@@ -956,20 +998,20 @@ index 4c1bc800..54e72183 100644
  }
  
  // Update updates an existing team.
--func (u *Manager) Update(id int, name, timezone, conversationAssignmentType string, businessHrsID, slaPolicyID null.Int, emoji string, maxAutoAssignedConversations, weight int, keepAssignee bool) (models.Team, error) {
-+func (u *Manager) Update(id int, name, timezone, conversationAssignmentType string, businessHrsID, slaPolicyID null.Int, emoji string, maxAutoAssignedConversations, weight int, keepAssignee bool, autoAssignInstant null.Bool, autoAssignInterval null.Int) (models.Team, error) {
+-func (u *Manager) Update(id int, name, timezone, conversationAssignmentType string, businessHrsID, slaPolicyID null.Int, emoji string, maxAutoAssignedConversations int, skipOfflineAgents bool, weight int, keepAssignee bool) (models.Team, error) {
++func (u *Manager) Update(id int, name, timezone, conversationAssignmentType string, businessHrsID, slaPolicyID null.Int, emoji string, maxAutoAssignedConversations int, skipOfflineAgents bool, weight int, keepAssignee bool, autoAssignInstant null.Bool, autoAssignInterval null.Int) (models.Team, error) {
  	var team models.Team
--	if err := u.q.UpdateTeam.Get(&team, id, name, timezone, conversationAssignmentType, businessHrsID, slaPolicyID, emoji, maxAutoAssignedConversations, weight, keepAssignee); err != nil {
-+	if err := u.q.UpdateTeam.Get(&team, id, name, timezone, conversationAssignmentType, businessHrsID, slaPolicyID, emoji, maxAutoAssignedConversations, weight, keepAssignee, autoAssignInstant, autoAssignInterval); err != nil {
+-	if err := u.q.UpdateTeam.Get(&team, id, name, timezone, conversationAssignmentType, businessHrsID, slaPolicyID, emoji, maxAutoAssignedConversations, skipOfflineAgents, weight, keepAssignee); err != nil {
++	if err := u.q.UpdateTeam.Get(&team, id, name, timezone, conversationAssignmentType, businessHrsID, slaPolicyID, emoji, maxAutoAssignedConversations, skipOfflineAgents, weight, keepAssignee, autoAssignInstant, autoAssignInterval); err != nil {
  		u.lo.Error("error updating team", "error", err)
  		return team, envelope.NewError(envelope.GeneralError, u.i18n.T("globals.messages.somethingWentWrong"), nil)
  	}
 diff --git a/schema.sql b/schema.sql
-index 22078eea..fe901652 100644
+index 257450c0..a58aa4ef 100644
 --- a/schema.sql
 +++ b/schema.sql
-@@ -1123,6 +1123,8 @@ VALUES
- 	('app.show_conversation_subject', 'true'::jsonb),
+@@ -1132,6 +1132,8 @@ VALUES
+ 	('app.block_assign_away_reassigning', 'false'::jsonb),
  	('app.activity_collapse_after', '2'::jsonb),
  	('app.keep_assignee_on_team_change', '"off"'::jsonb),
 +	('app.auto_assign_instant', 'true'::jsonb),
