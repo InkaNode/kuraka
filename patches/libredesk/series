@@ -20,7 +20,7 @@ feat-conversation-smaller-grouped-and-collapsible-activity-e.patch
 feat-account-profile-photo-menu-under-Account.patch
 feat-conversation-list-or-status-groups-view.patch
 feat-sidebar-collapse-the-inbox-sidebar-to-icons.patch
--feat-sidebar-order-team-inboxes-by-hand-name-or-team-weight.patch
+feat-sidebar-order-team-inboxes-by-hand-name-or-team-weight.patch
 -feat-automations-the-agent-who-did-the-action.patch
 -feat-automations-hours-since-in-business-hours-and-since-a-t.patch
 -feat-admin-hide-the-Channels-menu-behind-a-Show-all-switch.patch
