@@ -118,7 +118,7 @@ index 3f94aa68..dfa96f29 100644
  	if inbox.Channel == livechat.ChannelLiveChat {
  		var config livechat.Config
 diff --git a/cmd/init.go b/cmd/init.go
-index bef93ab1..9d512c1e 100644
+index da9201bd..9cd56cd3 100644
 --- a/cmd/init.go
 +++ b/cmd/init.go
 @@ -34,6 +34,7 @@ import (
@@ -129,7 +129,7 @@ index bef93ab1..9d512c1e 100644
  	whatsappChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/whatsapp"
  	imodels "github.com/abhinavxd/libredesk/internal/inbox/models"
  	"github.com/abhinavxd/libredesk/internal/macro"
-@@ -837,6 +838,16 @@ func makeInboxInitializer(mgr *inbox.Manager, signAvatarURL func(*null.String),
+@@ -844,6 +845,16 @@ func makeInboxInitializer(mgr *inbox.Manager, signAvatarURL func(*null.String),
  			return initLiveChatInbox(inboxR, msgStore, usrStore, signAvatarURL)
  		case inbox.ChannelWhatsApp:
  			return initWhatsAppInbox(inboxR, msgStore, waClient, sourceUpdater)
@@ -146,7 +146,7 @@ index bef93ab1..9d512c1e 100644
  		default:
  			return nil, fmt.Errorf("unknown inbox channel: %s", inboxR.Channel)
  		}
-@@ -867,6 +878,15 @@ func startInboxes(ctx context.Context, mgr *inbox.Manager, msgStore inbox.Messag
+@@ -874,6 +885,15 @@ func startInboxes(ctx context.Context, mgr *inbox.Manager, msgStore inbox.Messag
  	}
  }
  
@@ -163,10 +163,10 @@ index bef93ab1..9d512c1e 100644
  func initWhatsAppClient() *whatsappapi.Client {
  	client := whatsappapi.New(initLogger("whatsapp_client"))
 diff --git a/cmd/main.go b/cmd/main.go
-index 7397594a..8658842b 100644
+index f88dae97..5d9bd051 100644
 --- a/cmd/main.go
 +++ b/cmd/main.go
-@@ -294,6 +294,7 @@ func main() {
+@@ -295,6 +295,7 @@ func main() {
  	conversation.SetAIAgent(aiAgent)
  	conversation.SetTeamAssignedHook(autoassigner.Notify)
  
@@ -801,7 +801,7 @@ index 00000000..70f15724
 +    })
 +  })
 diff --git a/frontend/apps/main/src/views/admin/inbox/EditInbox.vue b/frontend/apps/main/src/views/admin/inbox/EditInbox.vue
-index 79e45933..a431d74f 100644
+index 93d56f20..2f704e14 100644
 --- a/frontend/apps/main/src/views/admin/inbox/EditInbox.vue
 +++ b/frontend/apps/main/src/views/admin/inbox/EditInbox.vue
 @@ -37,6 +37,13 @@
@@ -847,7 +847,7 @@ index 79e45933..a431d74f 100644
 +    }
    }
  
-   updateInbox(payload)
+   return updateInbox(payload)
 diff --git a/frontend/apps/main/src/views/admin/inbox/InboxList.vue b/frontend/apps/main/src/views/admin/inbox/InboxList.vue
 index eef3a13b..4960ee2a 100644
 --- a/frontend/apps/main/src/views/admin/inbox/InboxList.vue
@@ -883,7 +883,7 @@ index 25287014..1d3a4f66 100644
      </template>
    </AdminSplitLayout>
 diff --git a/frontend/apps/main/src/views/admin/inbox/NewInbox.vue b/frontend/apps/main/src/views/admin/inbox/NewInbox.vue
-index 4dc6e818..17a05d99 100644
+index 72f7340c..efa17bf2 100644
 --- a/frontend/apps/main/src/views/admin/inbox/NewInbox.vue
 +++ b/frontend/apps/main/src/views/admin/inbox/NewInbox.vue
 @@ -46,6 +46,16 @@
@@ -957,10 +957,10 @@ index 4dc6e818..17a05d99 100644
    try {
      isLoading.value = true
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index be55b7bd..c80764f4 100644
+index af4e0aeb..da7825d2 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -1587,9 +1587,21 @@
+@@ -1605,9 +1605,21 @@
    "kuraka.hour": "1 hour",
    "kuraka.hoursSinceTagAdded": "Hours since tag added",
    "kuraka.inboxesManagedInKuraka": "Kuraka creates and manages your mail inboxes. Change them in Kuraka; edits here can stop mail from arriving.",
@@ -983,10 +983,10 @@ index be55b7bd..c80764f4 100644
    "kuraka.onlyInbox": "This is your only inbox. To add another one, connect it from Kuraka.",
    "kuraka.seconds": "{n} seconds",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index 5055b22c..3dd276c3 100644
+index d621e48a..f962cccb 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -853,9 +853,21 @@
+@@ -852,9 +852,21 @@
    "kuraka.hour": "1 hora",
    "kuraka.hoursSinceTagAdded": "Horas desde que se agregó la etiqueta",
    "kuraka.inboxesManagedInKuraka": "Kuraka crea y administra tus buzones de correo. Cámbialos desde Kuraka; un cambio aquí puede hacer que el correo deje de llegar.",
@@ -1009,10 +1009,10 @@ index 5055b22c..3dd276c3 100644
    "kuraka.onlyInbox": "Este es tu único buzón. Para agregar otro, conéctalo desde Kuraka.",
    "kuraka.seconds": "{n} segundos",
 diff --git a/internal/conversation/message.go b/internal/conversation/message.go
-index 705e92ed..85203f96 100644
+index 2715437d..1a02e136 100644
 --- a/internal/conversation/message.go
 +++ b/internal/conversation/message.go
-@@ -327,7 +327,7 @@ func (m *Manager) RenderMessageInTemplate(channel string, message *models.Messag
+@@ -333,7 +333,7 @@ func (m *Manager) RenderMessageInTemplate(channel string, message *models.Messag
  			m.lo.Error("could not render email content using template", "id", message.ID, "error", err)
  			return fmt.Errorf("could not render email content using template: %w", err)
  		}
@@ -1021,7 +1021,7 @@ index 705e92ed..85203f96 100644
  		m.RenderArticleReferences(message)
  		return nil
  	default:
-@@ -707,6 +707,10 @@ func (m *Manager) QueueReply(media []mmodels.Media, inboxID, senderID, contactID
+@@ -681,6 +681,10 @@ func (m *Manager) QueueReply(media []mmodels.Media, inboxID, senderID, contactID
  			m.lo.Error("error generating source message id", "error", err)
  			return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
  		}
@@ -1480,7 +1480,7 @@ index 00000000..16b44999
 +	}
 +}
 diff --git a/internal/inbox/inbox.go b/internal/inbox/inbox.go
-index 975866ea..1e8b794e 100644
+index 3f7bc258..f13bc40a 100644
 --- a/internal/inbox/inbox.go
 +++ b/internal/inbox/inbox.go
 @@ -32,6 +32,9 @@ const (
@@ -1493,7 +1493,7 @@ index 975866ea..1e8b794e 100644
  )
  
  var (
-@@ -501,7 +504,7 @@ func (m *Manager) Update(id int, inbox imodels.Inbox) (imodels.Inbox, error) {
+@@ -497,7 +500,7 @@ func (m *Manager) Update(id int, inbox imodels.Inbox) (imodels.Inbox, error) {
  			}
  			inbox.Secret = null.StringFrom(encryptedSecret)
  		}
@@ -1533,7 +1533,7 @@ index b385a5d2..c407cfdb 100644
  	if err != nil {
  		return err
 diff --git a/schema.sql b/schema.sql
-index fe901652..c2174dcb 100644
+index a58aa4ef..e317b0df 100644
 --- a/schema.sql
 +++ b/schema.sql
 @@ -1,6 +1,6 @@
