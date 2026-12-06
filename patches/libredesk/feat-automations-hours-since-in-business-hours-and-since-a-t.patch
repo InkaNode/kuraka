@@ -36,10 +36,10 @@ Kuraka-Adds-Es: Las condiciones de horas pueden contar solo el horario laboral, 
  create mode 100644 internal/sla/kuraka_test.go
 
 diff --git a/cmd/main.go b/cmd/main.go
-index 197c865c..3a43b63c 100644
+index ca8f064f..78f4b438 100644
 --- a/cmd/main.go
 +++ b/cmd/main.go
-@@ -286,6 +286,7 @@ func main() {
+@@ -287,6 +287,7 @@ func main() {
  
  	wsHub.SetConversationStore(conversation)
  	automation.SetConversationStore(conversation)
@@ -128,10 +128,10 @@ index 3f569145..abe402a1 100644
    }
  
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index 4effe609..3d4e50ab 100644
+index 7c5eaff3..10994a85 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -1565,13 +1565,16 @@
+@@ -1585,13 +1585,16 @@
    "inbox.oauthNotFound": "No inbox found with this email to reconnect.",
    "kuraka.actorAgent": "Agent who did the action",
    "kuraka.allInboxes": "All inboxes",
@@ -149,10 +149,10 @@ index 4effe609..3d4e50ab 100644
    "kuraka.sortName": "Alphabetical",
    "kuraka.sortTeamInboxes": "Sort team inboxes",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index 2a81926a..8f827d94 100644
+index 893265a1..101615c8 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -832,13 +832,16 @@
+@@ -833,13 +833,16 @@
    "inbox.oauthNotFound": "No se encontró ninguna bandeja de entrada con este correo electrónico para reconectar.",
    "kuraka.actorAgent": "Agente que hizo la acción",
    "kuraka.allInboxes": "Todos los buzones",
@@ -493,17 +493,17 @@ index 58483b48..223163de 100644
  
  type RuleAction struct {
 diff --git a/internal/conversation/conversation.go b/internal/conversation/conversation.go
-index 45e69031..93c5e59e 100644
+index 757de70c..b1ee3c5f 100644
 --- a/internal/conversation/conversation.go
 +++ b/internal/conversation/conversation.go
-@@ -375,6 +375,7 @@ type queries struct {
- 	SetConversationTags                 *sqlx.Stmt `query:"set-conversation-tags"`
- 	RemoveConversationTags              *sqlx.Stmt `query:"remove-conversation-tags"`
+@@ -378,6 +378,7 @@ type queries struct {
  	GetConversationTags                 *sqlx.Stmt `query:"get-conversation-tags"`
+ 	GetOpenConversationUUIDsByAssignee  *sqlx.Stmt `query:"get-open-conversation-uuids-by-assignee"`
+ 	UnassignOpenConversation            *sqlx.Stmt `query:"unassign-open-conversation"`
 +	GetTagAddedAt                       *sqlx.Stmt `query:"get-tag-added-at"`
- 	UnassignOpenConversations           *sqlx.Stmt `query:"unassign-open-conversations"`
  	ReOpenConversation                  *sqlx.Stmt `query:"re-open-conversation"`
  	UnsnoozeAll                         *sqlx.Stmt `query:"unsnooze-all"`
+ 	DeleteConversation                  *sqlx.Stmt `query:"delete-conversation"`
 diff --git a/internal/conversation/kuraka.go b/internal/conversation/kuraka.go
 index 1ded00a7..ac7368e7 100644
 --- a/internal/conversation/kuraka.go
@@ -534,10 +534,10 @@ index 1ded00a7..ac7368e7 100644
 +	return addedAt, nil
 +}
 diff --git a/internal/conversation/queries.sql b/internal/conversation/queries.sql
-index 77aa2822..944ca409 100644
+index 454449c7..792ac33d 100644
 --- a/internal/conversation/queries.sql
 +++ b/internal/conversation/queries.sql
-@@ -749,6 +749,14 @@ FROM conversation_tags ct
+@@ -773,6 +773,14 @@ FROM conversation_tags ct
  JOIN tags t ON ct.tag_id = t.id
  WHERE ct.conversation_id = (SELECT id FROM conversations WHERE uuid = $1);
  
