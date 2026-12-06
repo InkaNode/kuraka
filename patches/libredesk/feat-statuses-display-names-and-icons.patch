@@ -54,7 +54,7 @@ Kuraka-Adds-Es: Los estados tienen un nombre visible y un ícono, y los estados 
  create mode 100644 internal/kuraka/status_test.go
 
 diff --git a/cmd/main.go b/cmd/main.go
-index 3b187f6a..197c865c 100644
+index c2cd322e..ca8f064f 100644
 --- a/cmd/main.go
 +++ b/cmd/main.go
 @@ -27,6 +27,7 @@ import (
@@ -65,7 +65,7 @@ index 3b187f6a..197c865c 100644
  	"github.com/abhinavxd/libredesk/internal/macro"
  	notifier "github.com/abhinavxd/libredesk/internal/notification"
  	"github.com/abhinavxd/libredesk/internal/report"
-@@ -215,6 +216,10 @@ func main() {
+@@ -216,6 +217,10 @@ func main() {
  		os.Exit(0)
  	}
  
@@ -548,7 +548,7 @@ index 30546801..ecfa13d3 100644
 +    })
 +})
 diff --git a/frontend/apps/main/src/features/command/providers/useBulkCommands.js b/frontend/apps/main/src/features/command/providers/useBulkCommands.js
-index 6d0f9540..6e0a366c 100644
+index 4f253c01..3321bfaf 100644
 --- a/frontend/apps/main/src/features/command/providers/useBulkCommands.js
 +++ b/frontend/apps/main/src/features/command/providers/useBulkCommands.js
 @@ -33,10 +33,10 @@ export function useBulkCommands() {
@@ -565,7 +565,7 @@ index 6d0f9540..6e0a366c 100644
        {
          id: 'bulk.assign-agent',
 diff --git a/frontend/apps/main/src/features/command/providers/useConversationCommands.js b/frontend/apps/main/src/features/command/providers/useConversationCommands.js
-index b60c45ab..e80b2278 100644
+index 5c15fe5c..a42ea7bf 100644
 --- a/frontend/apps/main/src/features/command/providers/useConversationCommands.js
 +++ b/frontend/apps/main/src/features/command/providers/useConversationCommands.js
 @@ -136,15 +136,15 @@ export function useConversationCommands({ openSnoozeDatePicker }) {
@@ -638,7 +638,7 @@ index 8f3529df..9f8df83d 100644
        )
      }
 diff --git a/frontend/apps/main/src/features/conversation/Conversation.vue b/frontend/apps/main/src/features/conversation/Conversation.vue
-index 4c0c3997..8399e949 100644
+index c4a9b3cf..a9304ca9 100644
 --- a/frontend/apps/main/src/features/conversation/Conversation.vue
 +++ b/frontend/apps/main/src/features/conversation/Conversation.vue
 @@ -48,7 +48,8 @@
@@ -662,7 +662,7 @@ index 4c0c3997..8399e949 100644
                {{ status.label }}
              </DropdownMenuItem>
            </DropdownMenuContent>
-@@ -98,6 +100,7 @@
+@@ -108,6 +110,7 @@
  </template>
  
  <script setup>
@@ -694,10 +694,10 @@ index 39f53461..0da5be45 100644
    'border-border/70 bg-background px-2 py-2 text-muted-foreground shadow-none max-md:min-h-11 max-md:min-w-11'
  
 diff --git a/frontend/apps/main/src/features/conversation/list/ConversationBulkActionToolbar.vue b/frontend/apps/main/src/features/conversation/list/ConversationBulkActionToolbar.vue
-index 94e373ee..04fa9507 100644
+index e5e87a3d..47556c6b 100644
 --- a/frontend/apps/main/src/features/conversation/list/ConversationBulkActionToolbar.vue
 +++ b/frontend/apps/main/src/features/conversation/list/ConversationBulkActionToolbar.vue
-@@ -93,8 +93,9 @@
+@@ -94,8 +94,9 @@
          <DropdownMenuItem
            v-for="status in conversationStore.statusOptionsNoSnooze"
            :key="status.value"
@@ -708,7 +708,7 @@ index 94e373ee..04fa9507 100644
            {{ status.label }}
          </DropdownMenuItem>
        </DropdownMenuContent>
-@@ -115,6 +116,7 @@
+@@ -116,6 +117,7 @@
  </template>
  
  <script setup>
@@ -789,10 +789,10 @@ index 321fc07d..68a7b37e 100644
  const fullName = (person) => [person?.first_name, person?.last_name].filter(Boolean).join(' ')
  const initials = (name) => (name || '?').substring(0, 2).toUpperCase()
 diff --git a/frontend/apps/main/src/stores/conversation.js b/frontend/apps/main/src/stores/conversation.js
-index e5a7e639..4479d178 100644
+index 0bde307f..f70afb3e 100644
 --- a/frontend/apps/main/src/stores/conversation.js
 +++ b/frontend/apps/main/src/stores/conversation.js
-@@ -112,14 +112,26 @@ export const useConversationStore = defineStore('conversation', () => {
+@@ -111,14 +111,26 @@ export const useConversationStore = defineStore('conversation', () => {
    const priorityOptions = computed(() => {
      return priorities.value.map(p => ({ label: p.name, value: p.id }))
    })
@@ -825,7 +825,7 @@ index e5a7e639..4479d178 100644
    )
  
    let lastClickedUUID = null
-@@ -1368,6 +1380,8 @@ export const useConversationStore = defineStore('conversation', () => {
+@@ -1367,6 +1379,8 @@ export const useConversationStore = defineStore('conversation', () => {
      priorityOptions,
      statusOptionsNoSnooze,
      statusOptions,
@@ -835,10 +835,10 @@ index e5a7e639..4479d178 100644
      typingByUUID,
      sendTyping,
 diff --git a/frontend/apps/main/src/stores/conversation.test.js b/frontend/apps/main/src/stores/conversation.test.js
-index e9097399..d3cbf674 100644
+index d0ab2ad1..acc50c0f 100644
 --- a/frontend/apps/main/src/stores/conversation.test.js
 +++ b/frontend/apps/main/src/stores/conversation.test.js
-@@ -407,3 +407,24 @@ describe('conversation read state', () => {
+@@ -546,3 +546,24 @@ describe('conversation read state', () => {
      expect(store.conversationMessages.map(message => message.uuid)).toEqual([oldMessage.uuid, reply.uuid])
    })
  })
@@ -1139,10 +1139,10 @@ index 00000000..65399500
 +const isURL = computed(() => props.icon.startsWith('https://') || props.icon.startsWith('/uploads/'))
 +</script>
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index 9baf08a0..e4d62e45 100644
+index 230ffe6d..9c302307 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -1832,5 +1832,17 @@
+@@ -1849,5 +1849,17 @@
    "widget.replyTeam": "Route replies to team",
    "widget.searchArticles": "Search for help",
    "widget.showHelpTab": "Show Help tab",
@@ -1162,10 +1162,10 @@ index 9baf08a0..e4d62e45 100644
 +  "status.invalidIcon": "Use up to 16 characters or an https:// or /uploads/ URL with no spaces or quotes."
  }
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index 68a830f6..475e8cef 100644
+index ba4bf716..e8940d76 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -998,5 +998,17 @@
+@@ -995,5 +995,17 @@
    "webhook.sentSuccessfully": "Webhook enviado correctamente",
    "widget.conversationClosed": "Esta conversación ha sido cerrada",
    "widget.ipBlocked": "Acceso denegado",
@@ -1185,10 +1185,10 @@ index 68a830f6..475e8cef 100644
 +  "status.invalidIcon": "Usa hasta 16 caracteres o una URL https:// o /uploads/ sin espacios ni comillas."
  }
 diff --git a/internal/conversation/models/models.go b/internal/conversation/models/models.go
-index d0792b49..2f7192b6 100644
+index 23e2d261..36605ec9 100644
 --- a/internal/conversation/models/models.go
 +++ b/internal/conversation/models/models.go
-@@ -591,10 +591,12 @@ func (in *IncomingMessage) ToMessage(senderID, conversationID int, conversationU
+@@ -593,10 +593,12 @@ func (in *IncomingMessage) ToMessage(senderID, conversationID int, conversationU
  }
  
  type Status struct {

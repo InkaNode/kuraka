@@ -140,10 +140,10 @@ index 443e66fb..3e302090 100644
  onMounted(tagStore.fetchTags)
  
 diff --git a/frontend/apps/main/src/components/combobox/remote-combobox.test.js b/frontend/apps/main/src/components/combobox/remote-combobox.test.js
-index 3bd9129c..aa9301c7 100644
+index e745168e..d4d091fc 100644
 --- a/frontend/apps/main/src/components/combobox/remote-combobox.test.js
 +++ b/frontend/apps/main/src/components/combobox/remote-combobox.test.js
-@@ -28,7 +28,7 @@ vi.mock('@/stores/user', () => ({ useUserStore: () => ({ userID: 1 }) }))
+@@ -29,7 +29,7 @@ vi.mock('@/stores/appSettings', () => ({ useAppSettingsStore: () => ({ settings:
  vi.mock('@/stores/tag', () => ({
    useTagStore: () => ({
      tagOptions: [],
@@ -264,10 +264,10 @@ index cccea665..15100c4b 100644
      const searchTagOptions = async (query) => (await lookup.search(query)).map(tag => ({
          label: tag.name,
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index ddc6961c..a734ac11 100644
+index db1e8da0..7c227d56 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -1716,6 +1716,16 @@
+@@ -1730,6 +1730,16 @@
    "status.disabledInbox": "Inbox is disabled",
    "status.edit": "Edit status",
    "status.new": "New status",
@@ -285,10 +285,10 @@ index ddc6961c..a734ac11 100644
    "tag.new": "New tag",
    "team.edit": "Edit team",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index d77c998b..b1c3ad2a 100644
+index c1f00d89..16daffb5 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -930,6 +930,16 @@
+@@ -925,6 +925,16 @@
    "status.disabledInbox": "La bandeja de entrada está desactivada",
    "status.edit": "Editar estado",
    "status.new": "Nuevo estado",
@@ -336,7 +336,7 @@ index 02cb048d..83285999 100644
 +	Color     string    `db:"color" json:"color"`
  }
 diff --git a/internal/tag/queries.sql b/internal/tag/queries.sql
-index ab9bf332..bfb128bc 100644
+index 490c4432..46b864da 100644
 --- a/internal/tag/queries.sql
 +++ b/internal/tag/queries.sql
 @@ -3,7 +3,8 @@ select
@@ -380,7 +380,7 @@ index ab9bf332..bfb128bc 100644
  where
      id = $1
 diff --git a/internal/tag/tag.go b/internal/tag/tag.go
-index 255362da..4f8c89ca 100644
+index c93191df..d82eb2a4 100644
 --- a/internal/tag/tag.go
 +++ b/internal/tag/tag.go
 @@ -76,9 +76,9 @@ func (t *Manager) GetByIDs(ids []int) ([]models.Tag, error) {
@@ -408,10 +408,10 @@ index 255362da..4f8c89ca 100644
  		return tag, envelope.NewError(envelope.GeneralError, t.i18n.T("globals.messages.somethingWentWrong"), nil)
  	}
 diff --git a/internal/tag/tag_test.go b/internal/tag/tag_test.go
-index fa39a47d..4298952b 100644
+index c98a91ed..1a2010b0 100644
 --- a/internal/tag/tag_test.go
 +++ b/internal/tag/tag_test.go
-@@ -21,7 +21,7 @@ func newTestManager(t *testing.T) *Manager {
+@@ -42,7 +42,7 @@ func TestSearchLiteralPunctuation(t *testing.T) {
  func TestGetAllPagination(t *testing.T) {
  	mgr := newTestManager(t)
  	for _, name := range []string{"alpha", "bravo", "charlie", "delta", "echo"} {
@@ -420,7 +420,7 @@ index fa39a47d..4298952b 100644
  			t.Fatalf("creating tag %q: %v", name, err)
  		}
  	}
-@@ -54,7 +54,7 @@ func TestGetAllPagination(t *testing.T) {
+@@ -75,7 +75,7 @@ func TestGetAllPagination(t *testing.T) {
  func TestGetAllSearch(t *testing.T) {
  	mgr := newTestManager(t)
  	for _, name := range []string{"billing", "refund", "billing-dispute"} {
@@ -429,7 +429,7 @@ index fa39a47d..4298952b 100644
  			t.Fatalf("creating tag %q: %v", name, err)
  		}
  	}
-@@ -80,7 +80,7 @@ func TestGetByIDs(t *testing.T) {
+@@ -101,7 +101,7 @@ func TestGetByIDs(t *testing.T) {
  	mgr := newTestManager(t)
  	var ids []int
  	for _, name := range []string{"alpha", "bravo", "charlie"} {
@@ -439,10 +439,10 @@ index fa39a47d..4298952b 100644
  			t.Fatalf("creating tag %q: %v", name, err)
  		}
 diff --git a/schema.sql b/schema.sql
-index fcd0ea7c..987d2ea1 100644
+index 997b20f2..38a33bc1 100644
 --- a/schema.sql
 +++ b/schema.sql
-@@ -490,6 +490,7 @@ CREATE TABLE tags (
+@@ -495,6 +495,7 @@ CREATE TABLE tags (
  	created_at TIMESTAMPTZ DEFAULT NOW(),
  	updated_at TIMESTAMPTZ DEFAULT NOW(),
  	"name" TEXT NOT NULL UNIQUE,

@@ -391,10 +391,10 @@ index 61f34a0a..a492cbc9 100644
  }
  const hasPendingHandoffForm = computed(() => {
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index b949e50c..a3b15994 100644
+index 20d4d685..3e5b0942 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -1888,6 +1888,10 @@
+@@ -1865,6 +1865,10 @@
    "widget.helpOnHomeHint": "To show help on the Home screen, add the help articles card under Home screen apps.",
    "widget.helpPlacement": "Where help appears",
    "widget.invitationExpired": "This invitation is no longer available. Start a new chat to contact us.",
@@ -406,10 +406,10 @@ index b949e50c..a3b15994 100644
    "widget.newCampaign": "New proactive message",
    "widget.noArticles": "No published articles yet.",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index c39e5215..2b3276e4 100644
+index 495051d3..fe61f2b0 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -1902,6 +1902,10 @@
+@@ -1859,6 +1859,10 @@
    "widget.helpOnHomeHint": "Para mostrar ayuda en la pantalla de inicio, agrega la tarjeta de artículos de ayuda en Apps de pantalla de inicio.",
    "widget.helpPlacement": "Dónde aparece la ayuda",
    "widget.invitationExpired": "Esta invitación ya no está disponible. Inicia un chat nuevo para contactarnos.",

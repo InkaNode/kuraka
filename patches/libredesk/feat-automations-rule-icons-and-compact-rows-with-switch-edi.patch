@@ -805,10 +805,10 @@ index e950b8ba..1841e8bb 100644
  
  // Media represents an uploaded object in DB and storage backend.
 diff --git a/schema.sql b/schema.sql
-index 987d2ea1..c6f350ef 100644
+index 38a33bc1..e1403f7a 100644
 --- a/schema.sql
 +++ b/schema.sql
-@@ -358,6 +358,7 @@ CREATE TABLE automation_rules (
+@@ -362,6 +362,7 @@ CREATE TABLE automation_rules (
      enabled BOOL DEFAULT TRUE NOT NULL,
  	weight INT DEFAULT 0 NOT NULL,
  	execution_mode automation_execution_mode DEFAULT 'all' NOT NULL,

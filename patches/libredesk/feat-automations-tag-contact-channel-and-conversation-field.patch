@@ -293,7 +293,7 @@ index 8eef681d..0d2cc1d9 100644
  
  const props = defineProps({
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index 976032f4..ddc6961c 100644
+index 0c5e8626..db1e8da0 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
 @@ -203,6 +203,9 @@
@@ -324,7 +324,7 @@ index 976032f4..ddc6961c 100644
    "admin.automation.timeTriggers.description": "Rules that run once an hour.",
    "admin.automation.validation.addAction": "Please add at least one action.",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index a6dd78b0..d77c998b 100644
+index 1f28812c..c1f00d89 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
 @@ -59,6 +59,9 @@
@@ -737,10 +737,10 @@ index 00000000..3a588f1e
 +	FieldTypeConversationCustomAttribute = "conversation_custom_attribute"
 +)
 diff --git a/internal/conversation/conversation.go b/internal/conversation/conversation.go
-index 4c16176c..45e69031 100644
+index 5471d548..c37fcc8d 100644
 --- a/internal/conversation/conversation.go
 +++ b/internal/conversation/conversation.go
-@@ -1233,6 +1233,8 @@ func (c *Manager) SetConversationTags(uuid string, action string, tagNames []str
+@@ -1267,6 +1267,8 @@ func (c *Manager) SetConversationTags(uuid string, action string, tagNames []str
  	conversation, err := c.GetConversation(0, uuid, "")
  	if err != nil {
  		c.lo.Error("error fetching conversation after tags change", "uuid", uuid, "error", err)
