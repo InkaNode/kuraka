@@ -23,12 +23,12 @@ Kuraka-Missing-Es: Admin muestra el menú Canales, donde un cambio puede romper 
  create mode 100644 frontend/apps/main/src/utils/kuraka.js
 
 diff --git a/frontend/apps/main/src/components/sidebar/SidebarNavUser.vue b/frontend/apps/main/src/components/sidebar/SidebarNavUser.vue
-index 6040595b..65874ce0 100644
+index 1af997f5..fb87835b 100644
 --- a/frontend/apps/main/src/components/sidebar/SidebarNavUser.vue
 +++ b/frontend/apps/main/src/components/sidebar/SidebarNavUser.vue
-@@ -53,6 +53,13 @@
-               @update:checked="(val) => (mode = val ? 'dark' : 'light')"
-             />
+@@ -64,6 +64,13 @@
+               </TabsList>
+             </Tabs>
            </div>
 +          <div
 +            v-if="userStore.can('inboxes:manage')"
@@ -40,7 +40,7 @@ index 6040595b..65874ce0 100644
  
            <div class="border-t border-border pt-3 space-y-3">
              <!-- Away toggle -->
-@@ -189,6 +196,7 @@ import { useIsMobile } from '@shared-ui/composables'
+@@ -213,6 +220,7 @@ import { useIsMobile } from '@shared-ui/composables'
  import { useRouter } from 'vue-router'
  import { useKeyboardShortcutsDialog } from '@main/composables/useKeyboardShortcutsDialog'
  import { useLogout } from '@main/composables/useLogout'
@@ -168,10 +168,10 @@ index 30690446..25287014 100644
      </template>
  
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index 3d4e50ab..83d3d94d 100644
+index 10994a85..a22c7f39 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -1571,10 +1571,12 @@
+@@ -1591,10 +1591,12 @@
    "kuraka.expandSidebar": "Expand sidebar",
    "kuraka.groupByWeight": "Group by weight",
    "kuraka.hoursSinceTagAdded": "Hours since tag added",
@@ -185,10 +185,10 @@ index 3d4e50ab..83d3d94d 100644
    "kuraka.sortName": "Alphabetical",
    "kuraka.sortTeamInboxes": "Sort team inboxes",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index abdaaf5b..9cc43b37 100644
+index 101615c8..05086d4f 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -838,10 +838,12 @@
+@@ -839,10 +839,12 @@
    "kuraka.expandSidebar": "Expandir barra",
    "kuraka.groupByWeight": "Agrupar por peso",
    "kuraka.hoursSinceTagAdded": "Horas desde que se agregó la etiqueta",
