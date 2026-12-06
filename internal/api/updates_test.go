@@ -309,7 +309,7 @@ func TestUpdateHelpdesk(t *testing.T) {
 	// sha-<commit> tags show the result's version; older tags start with it.
 	sha := "sha-" + strings.Repeat("b", 40)
 	for _, tc := range []struct{ current, version, shown, kind string }{
-		{sha, "v2.9.2", "v2.9.2", "patches"},
+		{sha, provision.LibredeskVersion, provision.LibredeskVersion, "patches"},
 		{sha, "", provision.LibredeskVersion, "patches"},
 		{"v2.9.1-kuraka.0.3.0", "", "v2.9.1", "version"},
 	} {
