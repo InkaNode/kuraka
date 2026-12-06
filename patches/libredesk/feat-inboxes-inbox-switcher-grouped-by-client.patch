@@ -141,7 +141,7 @@ index 00000000..e5d334b6
 +)
 +</script>
 diff --git a/frontend/apps/main/src/components/sidebar/Sidebar.vue b/frontend/apps/main/src/components/sidebar/Sidebar.vue
-index 462c9433..29cbbe6f 100644
+index af8cbdd2..fda76da4 100644
 --- a/frontend/apps/main/src/components/sidebar/Sidebar.vue
 +++ b/frontend/apps/main/src/components/sidebar/Sidebar.vue
 @@ -58,6 +58,7 @@ import {
@@ -151,8 +151,8 @@ index 462c9433..29cbbe6f 100644
 +import KurakaInboxSwitcher from './KurakaInboxSwitcher.vue'
  import { filterNavItems } from '@main/utils/nav-permissions'
  import { permissions } from '@main/constants/permissions'
- import { useStorage } from '@vueuse/core'
-@@ -323,6 +324,7 @@ onMounted(() => {
+ import { useDocumentVisibility, useIntervalFn, useStorage } from '@vueuse/core'
+@@ -334,6 +335,7 @@ watch([visibility, () => isInboxRoute(route.path)], ([visible, inbox]) => {
              </Button>
            </template>
          </SidebarSectionHeader>
@@ -161,10 +161,10 @@ index 462c9433..29cbbe6f 100644
          <SidebarContent>
            <MobileDrawerNav />
 diff --git a/frontend/apps/main/src/stores/conversation.js b/frontend/apps/main/src/stores/conversation.js
-index 4479d178..278d68a4 100644
+index d56ecaba..f6ea78cd 100644
 --- a/frontend/apps/main/src/stores/conversation.js
 +++ b/frontend/apps/main/src/stores/conversation.js
-@@ -373,7 +373,19 @@ export const useConversationStore = defineStore('conversation', () => {
+@@ -372,7 +372,19 @@ export const useConversationStore = defineStore('conversation', () => {
      }
    }
  
@@ -184,7 +184,7 @@ index 4479d178..278d68a4 100644
      const matched = matchesAssignmentScope(conv)
      return matched === null ? true : matched
    }
-@@ -727,6 +739,9 @@ export const useConversationStore = defineStore('conversation', () => {
+@@ -726,6 +738,9 @@ export const useConversationStore = defineStore('conversation', () => {
    }
  
    async function makeConversationListRequest (listType, teamID, viewID, filters, page) {
@@ -194,7 +194,7 @@ index 4479d178..278d68a4 100644
      filters = filters.length > 0 ? JSON.stringify(filters) : []
      switch (listType) {
        case CONVERSATION_LIST_TYPE.ASSIGNED:
-@@ -1135,7 +1150,7 @@ export const useConversationStore = defineStore('conversation', () => {
+@@ -1138,7 +1153,7 @@ export const useConversationStore = defineStore('conversation', () => {
        }
        return
      }
@@ -203,7 +203,7 @@ index 4479d178..278d68a4 100644
      if (conversations.status !== '' && payload.status !== conversations.status) return
      if (!conversations.data) conversations.data = []
      conversations.data.unshift(payload)
-@@ -1341,6 +1356,8 @@ export const useConversationStore = defineStore('conversation', () => {
+@@ -1345,6 +1360,8 @@ export const useConversationStore = defineStore('conversation', () => {
      handleConvPush,
      mergeContactUpdate,
      addNewConversation,
@@ -213,10 +213,10 @@ index 4479d178..278d68a4 100644
      fetchNextMessages,
      fetchNextConversations,
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index 7cbcc214..976032f4 100644
+index 3e5b0942..b2728424 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -1549,6 +1549,9 @@
+@@ -1575,6 +1575,9 @@
    "inbox.oauthAlreadyExists": "An inbox with this email already exists. Use Reconnect to update credentials.",
    "inbox.oauthEmailMismatch": "The authorized email doesn't match this inbox. Please authorize with the correct account.",
    "inbox.oauthNotFound": "No inbox found with this email to reconnect.",
@@ -227,10 +227,10 @@ index 7cbcc214..976032f4 100644
    "macro.actionType": "Action type",
    "macro.applied": "Macro applied",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index e14e2af3..a6dd78b0 100644
+index fe61f2b0..384c948e 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -816,6 +816,9 @@
+@@ -823,6 +823,9 @@
    "inbox.oauthAlreadyExists": "Ya existe una bandeja de entrada con este correo electrónico. Usa Reconectar para actualizar las credenciales.",
    "inbox.oauthEmailMismatch": "El correo electrónico autorizado no coincide con esta bandeja de entrada. Por favor autoriza con la cuenta correcta.",
    "inbox.oauthNotFound": "No se encontró ninguna bandeja de entrada con este correo electrónico para reconectar.",
@@ -241,10 +241,10 @@ index e14e2af3..a6dd78b0 100644
    "macro.actionType": "Tipo de acción",
    "macro.applied": "Macro aplicada",
 diff --git a/internal/conversation/models/models.go b/internal/conversation/models/models.go
-index 2f7192b6..49f0986a 100644
+index 31bff26b..a4d0be63 100644
 --- a/internal/conversation/models/models.go
 +++ b/internal/conversation/models/models.go
-@@ -133,6 +133,7 @@ type ConversationListItem struct {
+@@ -135,6 +135,7 @@ type ConversationListItem struct {
  	ReferenceNumber       string                  `db:"reference_number" json:"reference_number"`
  	WaitingSince          null.Time               `db:"waiting_since" json:"waiting_since"`
  	Contact               ConversationListContact `db:"contact" json:"contact"`
@@ -253,10 +253,10 @@ index 2f7192b6..49f0986a 100644
  	InboxName             string                  `db:"inbox_name" json:"inbox_name"`
  	SLAPolicyID           null.Int                `db:"sla_policy_id" json:"sla_policy_id"`
 diff --git a/internal/conversation/queries.sql b/internal/conversation/queries.sql
-index 8575df6a..77aa2822 100644
+index 97769f19..454449c7 100644
 --- a/internal/conversation/queries.sql
 +++ b/internal/conversation/queries.sql
-@@ -49,6 +49,7 @@ SELECT
+@@ -56,6 +56,7 @@ SELECT
      users.last_name as "contact.last_name",
      users.email as "contact.email",
      users.avatar_url as "contact.avatar_url",
@@ -264,7 +264,7 @@ index 8575df6a..77aa2822 100644
      inboxes.channel as inbox_channel,
      inboxes.name as inbox_name,
      conversations.sla_policy_id,
-@@ -145,6 +146,7 @@ SELECT
+@@ -163,6 +164,7 @@ SELECT
      users.last_name as "contact.last_name",
      users.email as "contact.email",
      users.avatar_url as "contact.avatar_url",
