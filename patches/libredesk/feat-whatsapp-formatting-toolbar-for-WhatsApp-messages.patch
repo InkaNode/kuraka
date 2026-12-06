@@ -145,10 +145,10 @@ index d6571a7a..15da5865 100644
          :getConversationSuggestions="getConversationSuggestions"
          @aiGenerationChange="emit('aiGenerationChange', $event)"
 diff --git a/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue b/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
-index bcef0c2b..432bc716 100644
+index 7bde96b5..5d6a5125 100644
 --- a/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
 +++ b/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
-@@ -160,6 +160,7 @@
+@@ -161,6 +161,7 @@
            v-model:textContent="contentText"
            :placeholder="t('globals.terms.typeMessage')"
            :autoFocus="false"
@@ -157,10 +157,10 @@ index bcef0c2b..432bc716 100644
            @send="createConversation"
          />
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index cbf3c764..316d2098 100644
+index 3a40ba78..3d0e544e 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -907,6 +907,8 @@
+@@ -916,6 +916,8 @@
    "editor.tooltip.codeBlock": "Code block",
    "editor.tooltip.collapsible": "Collapsible section",
    "editor.tooltip.horizontalRule": "Divider",
@@ -170,10 +170,10 @@ index cbf3c764..316d2098 100644
    "editor.tooltip.strikethrough": "Strikethrough",
    "editor.tooltip.table": "Table",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index a6c980ec..cf3091e5 100644
+index c6a74af0..931e675a 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -1486,6 +1486,8 @@
+@@ -1483,6 +1483,8 @@
    "editor.tooltip.codeBlock": "Bloque de código",
    "editor.tooltip.collapsible": "Sección contraíble",
    "editor.tooltip.horizontalRule": "Separador",
