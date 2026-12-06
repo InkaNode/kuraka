@@ -26,9 +26,9 @@ Kuraka-Adds-Es: Las etiquetas pueden tener un color, que se ve como un punto en 
  internal/tag/models/models.go                 |  1 +
  internal/tag/queries.sql                      | 11 +++--
  internal/tag/tag.go                           |  8 ++--
- internal/tag/tag_test.go                      |  6 +--
+ internal/tag/tag_test.go                      |  8 ++--
  schema.sql                                    |  1 +
- 16 files changed, 129 insertions(+), 23 deletions(-)
+ 16 files changed, 130 insertions(+), 24 deletions(-)
 
 diff --git a/cmd/tag_import.go b/cmd/tag_import.go
 index 38492673..031d7cd3 100644
@@ -408,9 +408,18 @@ index c93191df..d82eb2a4 100644
  		return tag, envelope.NewError(envelope.GeneralError, t.i18n.T("globals.messages.somethingWentWrong"), nil)
  	}
 diff --git a/internal/tag/tag_test.go b/internal/tag/tag_test.go
-index c98a91ed..1a2010b0 100644
+index c98a91ed..c5e2e100 100644
 --- a/internal/tag/tag_test.go
 +++ b/internal/tag/tag_test.go
+@@ -22,7 +22,7 @@ func TestSearchLiteralPunctuation(t *testing.T) {
+ 	names := []string{"support_ops", "supportXops", "rate%plan", "rateXplan", `path\team`, "pathteam", `trailing\`}
+ 	mgr := newTestManager(t)
+ 	for _, name := range names {
+-		if _, err := mgr.Create(name); err != nil {
++		if _, err := mgr.Create(name, ""); err != nil {
+ 			t.Fatal(err)
+ 		}
+ 	}
 @@ -42,7 +42,7 @@ func TestSearchLiteralPunctuation(t *testing.T) {
  func TestGetAllPagination(t *testing.T) {
  	mgr := newTestManager(t)
