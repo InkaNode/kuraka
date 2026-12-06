@@ -228,10 +228,10 @@ index 00000000..846072ba
 +  })
 +})
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index ff981140..0e5b2ec7 100644
+index bf2b46eb..91e6a15a 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -1604,6 +1604,7 @@
+@@ -1622,6 +1622,7 @@
    "kuraka.metaWebhookHelp": "Paste this URL and the verify token into your Meta app under Webhooks, then subscribe to the messages field.",
    "kuraka.minutes": "{n} minute | {n} minutes",
    "kuraka.onlyInbox": "This is your only inbox. To add another one, connect it from Kuraka.",
@@ -240,10 +240,10 @@ index ff981140..0e5b2ec7 100644
    "kuraka.selectConditionTag": "Select the tag for the condition",
    "kuraka.showAll": "Show all",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index bc8dda7a..ebb3af3f 100644
+index d106828a..735b3bb8 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -870,6 +870,7 @@
+@@ -869,6 +869,7 @@
    "kuraka.metaWebhookHelp": "Pega esta URL y el token de verificación en los Webhooks de tu app de Meta y suscríbete al campo messages.",
    "kuraka.minutes": "{n} minuto | {n} minutos",
    "kuraka.onlyInbox": "Este es tu único buzón. Para agregar otro, conéctalo desde Kuraka.",
@@ -252,7 +252,7 @@ index bc8dda7a..ebb3af3f 100644
    "kuraka.selectConditionTag": "Elige la etiqueta de la condición",
    "kuraka.showAll": "Mostrar todo",
 diff --git a/internal/inbox/inbox.go b/internal/inbox/inbox.go
-index 1e8b794e..9528d4a5 100644
+index f13bc40a..8db3cd90 100644
 --- a/internal/inbox/inbox.go
 +++ b/internal/inbox/inbox.go
 @@ -135,6 +135,7 @@ type queries struct {
@@ -263,7 +263,7 @@ index 1e8b794e..9528d4a5 100644
  	SoftDelete             *sqlx.Stmt `query:"soft-delete"`
  	InsertInbox            *sqlx.Stmt `query:"insert-inbox"`
  	UpdateConfig           *sqlx.Stmt `query:"update-config"`
-@@ -619,6 +620,19 @@ func (m *Manager) Toggle(ctx context.Context, id int) (imodels.Inbox, error) {
+@@ -615,6 +616,19 @@ func (m *Manager) Toggle(ctx context.Context, id int) (imodels.Inbox, error) {
  	return m.GetDBRecord(id)
  }
  
@@ -354,7 +354,7 @@ index c407cfdb..81db219c 100644
  		return err
  	}
 diff --git a/schema.sql b/schema.sql
-index c2174dcb..771bdeb8 100644
+index e317b0df..2f2cbdb5 100644
 --- a/schema.sql
 +++ b/schema.sql
 @@ -122,6 +122,8 @@ CREATE TABLE inboxes (
