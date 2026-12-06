@@ -68,7 +68,51 @@ You need a VPS with 2 GB of RAM or more, Docker with Compose, ports 25, 80, 443,
 
 ## Versions
 
-### 0.4.0 (2026-12-01, current)
+### 0.5.2 (2026-12-06, current)
+
+This release moves the helpdesk to Libredesk `v2.10.0` and keeps every Kuraka improvement.
+
+#### Libredesk patches
+
+- Update Libredesk to `v2.10.0` and port all Kuraka patches, including team weight and inbox order, instant assignment, Messenger and Instagram inboxes, ticket numbers, the live chat **Waiting** status and the WhatsApp formatting toolbar.
+
+#### Kuraka
+
+- Accept Libredesk `v2.10.x` helpdesks. Update each one from **System > Updates**; its database is updated on the first start.
+
+<details>
+<summary>Older versions</summary>
+
+### 0.5.1 (2026-12-03)
+
+This release names addon problems and fixes info tips and the webmail design check.
+
+#### Kuraka
+
+- List in **System > Updates** which parts failed when the webmail or Desk shows its original design.
+- Keep info tips inside the screen.
+- Run the webmail design check only after Stalwart's admin screen loads, and retry once, so a slow start, the setup wizard or an error page no longer switches the webmail to its original design.
+
+### 0.5.0 (2026-12-03)
+
+This release adds custom DNS records.
+
+#### Kuraka
+
+- Add, edit and delete CNAME, TXT, A, AAAA and MX records for any service (Shopify, Google, Meta...) in a domain's **DNS** tab, with the Cloudflare proxy off by default.
+- **Publish to Cloudflare** changes only those records, never mail records or records the panel did not create, and replaces a clashing record only after **Replace**.
+- **Verify DNS** shows each custom record's status.
+
+### 0.4.1 (2026-12-01)
+
+This release adds free text and formatting to WhatsApp messages.
+
+#### Libredesk patches
+
+- Send a free text message (the default) or a template from **New conversation > WhatsApp**. Official Meta numbers can only write to contacts who wrote in the last 24 hours.
+- Format WhatsApp replies with bold, italic, strikethrough, monospace, inline code, lists and quotes.
+
+### 0.4.0 (2026-12-01)
 
 Kuraka adds website live chat, WhatsApp by QR code or the official Cloud API, and Instagram and Facebook Messenger through Rizamo. Libredesk gains new automation and inbox controls, and Kuraka supports Stalwart `v1.2.x`.
 
@@ -105,9 +149,6 @@ Kuraka adds website live chat, WhatsApp by QR code or the official Cloud API, an
 - Update the Stalwart web interface to `v2.1.1` before updating Stalwart to `v1.2.x`.
 - Configure the Kuraka WhatsApp and Rizamo endpoints in existing bundles and back up `whatsapp.db`.
 - Set the public Root URL on provisioned helpdesks and block releases when required database patches fail to apply.
-
-<details>
-<summary>Older versions</summary>
 
 ### 0.3.2 (2026-11-16)
 
