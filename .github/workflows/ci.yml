@@ -81,6 +81,11 @@ jobs:
       BRANCH: ${{ github.ref_name }}
     steps:
       - run: |
+          # A pull request that skipped patches drops Kuraka changes: a person decides.
+          if gh pr view "$BRANCH" --json title --jq .title | grep -q 'patches skipped'; then
+            gh pr comment "$BRANCH" --body "Checks passed, but some patches were skipped. Not merged automatically: review the skipped patches before merging."
+            exit 0
+          fi
           gh pr merge "$BRANCH" --squash --delete-branch --match-head-commit "$GITHUB_SHA"
           gh workflow run ci.yml --ref main
 
