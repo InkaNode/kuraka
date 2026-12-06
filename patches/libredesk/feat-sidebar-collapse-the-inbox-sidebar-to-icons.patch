@@ -93,7 +93,7 @@ index 00000000..81b90732
 +const label = computed(() => t(open.value ? 'kuraka.collapseSidebar' : 'kuraka.expandSidebar'))
 +</script>
 diff --git a/frontend/apps/main/src/components/sidebar/Sidebar.vue b/frontend/apps/main/src/components/sidebar/Sidebar.vue
-index 29cbbe6f..0766bb8f 100644
+index fda76da4..301964cf 100644
 --- a/frontend/apps/main/src/components/sidebar/Sidebar.vue
 +++ b/frontend/apps/main/src/components/sidebar/Sidebar.vue
 @@ -59,6 +59,7 @@ import MobileDrawerNav from './MobileDrawerNav.vue'
@@ -103,8 +103,8 @@ index 29cbbe6f..0766bb8f 100644
 +import KurakaSidebarToggle from './KurakaSidebarToggle.vue'
  import { filterNavItems } from '@main/utils/nav-permissions'
  import { permissions } from '@main/constants/permissions'
- import { useStorage } from '@vueuse/core'
-@@ -314,14 +315,15 @@ onMounted(() => {
+ import { useDocumentVisibility, useIntervalFn, useStorage } from '@vueuse/core'
+@@ -325,14 +326,15 @@ watch([visibility, () => isInboxRoute(route.path)], ([visible, inbox]) => {
  
      <!-- Inbox sidebar -->
      <template v-if="route.path && isInboxRoute(route.path)">
@@ -122,7 +122,7 @@ index 29cbbe6f..0766bb8f 100644
            </template>
          </SidebarSectionHeader>
          <KurakaInboxSwitcher />
-@@ -331,7 +333,8 @@ onMounted(() => {
+@@ -342,7 +344,8 @@ watch([visibility, () => isInboxRoute(route.path)], ([visible, inbox]) => {
            <SidebarGroup>
              <SidebarMenu>
                <SidebarMenuItem>
@@ -132,7 +132,7 @@ index 29cbbe6f..0766bb8f 100644
                    <Plus />
                    <span>{{ t('conversation.newConversation') }}</span>
                  </SidebarMenuButton>
-@@ -340,6 +343,7 @@ onMounted(() => {
+@@ -351,6 +354,7 @@ watch([visibility, () => isInboxRoute(route.path)], ([visible, inbox]) => {
                  <SidebarMenuButton
                    :isActive="isActiveParent('/inboxes/assigned')"
                    @click="navigateToInbox('assigned')"
@@ -140,7 +140,7 @@ index 29cbbe6f..0766bb8f 100644
                  >
                    <User />
                    <span class="flex-1 truncate">{{ t('globals.terms.myInbox') }}</span>
-@@ -359,6 +363,7 @@ onMounted(() => {
+@@ -370,6 +374,7 @@ watch([visibility, () => isInboxRoute(route.path)], ([visible, inbox]) => {
                  <SidebarMenuButton
                    :isActive="isActiveParent('/inboxes/mentioned')"
                    @click="navigateToInbox('mentioned')"
@@ -148,7 +148,7 @@ index 29cbbe6f..0766bb8f 100644
                  >
                    <AtSign />
                    <span class="flex-1 truncate">
-@@ -380,6 +385,7 @@ onMounted(() => {
+@@ -391,6 +396,7 @@ watch([visibility, () => isInboxRoute(route.path)], ([visible, inbox]) => {
                  <SidebarMenuButton
                    :isActive="isActiveParent('/inboxes/unassigned')"
                    @click="navigateToInbox('unassigned')"
@@ -156,7 +156,7 @@ index 29cbbe6f..0766bb8f 100644
                  >
                    <UserRoundX />
                    <span class="flex-1 truncate">
-@@ -401,6 +407,7 @@ onMounted(() => {
+@@ -412,6 +418,7 @@ watch([visibility, () => isInboxRoute(route.path)], ([visible, inbox]) => {
                  <SidebarMenuButton
                    :isActive="isActiveParent('/inboxes/all')"
                    @click="navigateToInbox('all')"
@@ -164,7 +164,7 @@ index 29cbbe6f..0766bb8f 100644
                  >
                    <Inbox />
                    <span class="flex-1 truncate">
-@@ -418,7 +425,7 @@ onMounted(() => {
+@@ -429,7 +436,7 @@ watch([visibility, () => isInboxRoute(route.path)], ([visible, inbox]) => {
                <!-- Team Inboxes -->
                <Collapsible
                  defaultOpen
@@ -173,7 +173,7 @@ index 29cbbe6f..0766bb8f 100644
                  v-if="userTeams.length"
                  v-model:open="teamInboxOpen"
                >
-@@ -452,7 +459,7 @@ onMounted(() => {
+@@ -463,7 +470,7 @@ watch([visibility, () => isInboxRoute(route.path)], ([visible, inbox]) => {
  
                <!-- Views -->
                <Collapsible
@@ -182,7 +182,7 @@ index 29cbbe6f..0766bb8f 100644
                  defaultOpen
                  v-model:open="viewInboxOpen"
                  v-if="userStore.can(permissions.VIEW_MANAGE)"
-@@ -524,7 +531,7 @@ onMounted(() => {
+@@ -535,7 +542,7 @@ watch([visibility, () => isInboxRoute(route.path)], ([visible, inbox]) => {
  
                <!-- Shared Views -->
                <Collapsible
@@ -243,10 +243,10 @@ index d585a177..7b671eb1 100644
    </div>
  </template>
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index 923c1809..1aad2b73 100644
+index 94b9c191..26888b0f 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -1564,6 +1564,8 @@
+@@ -1584,6 +1584,8 @@
    "inbox.oauthEmailMismatch": "The authorized email doesn't match this inbox. Please authorize with the correct account.",
    "inbox.oauthNotFound": "No inbox found with this email to reconnect.",
    "kuraka.allInboxes": "All inboxes",
@@ -256,10 +256,10 @@ index 923c1809..1aad2b73 100644
    "kuraka.layoutGroups": "Groups",
    "kuraka.layoutList": "List",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index 853de730..9eea7aab 100644
+index 88b94fba..f1697118 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -831,6 +831,8 @@
+@@ -832,6 +832,8 @@
    "inbox.oauthEmailMismatch": "El correo electrónico autorizado no coincide con esta bandeja de entrada. Por favor autoriza con la cuenta correcta.",
    "inbox.oauthNotFound": "No se encontró ninguna bandeja de entrada con este correo electrónico para reconectar.",
    "kuraka.allInboxes": "Todos los buzones",
