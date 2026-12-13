@@ -133,7 +133,7 @@ index 1b5057ad..9abe9113 100644
  })
  
 diff --git a/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue b/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue
-index d6571a7a..15da5865 100644
+index 388a03f9..112f4b60 100644
 --- a/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue
 +++ b/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue
 @@ -170,6 +170,7 @@
@@ -145,7 +145,7 @@ index d6571a7a..15da5865 100644
          :getConversationSuggestions="getConversationSuggestions"
          @aiGenerationChange="emit('aiGenerationChange', $event)"
 diff --git a/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue b/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
-index 7bde96b5..5d6a5125 100644
+index ff1847c9..76280efb 100644
 --- a/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
 +++ b/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
 @@ -161,6 +161,7 @@

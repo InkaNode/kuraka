@@ -1,0 +1,267 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kuraka <kuraka@localhost>
+Date: Sun, 13 Dec 2026 17:50:07 -0500
+Subject: [PATCH] feat(whatsapp): free text any time on QR code inboxes
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Kuraka-Severity: normal
+Kuraka-Missing-En: WhatsApp inboxes connected by QR code still show the 24-hour reply window and require templates after it closes, even though templates fail on QR connections.
+Kuraka-Missing-Es: Los buzones de WhatsApp conectados por código QR siguen mostrando la ventana de respuesta de 24 horas y piden plantillas al cerrarse, aunque las plantillas fallan en conexiones QR.
+Kuraka-Adds-En: WhatsApp inboxes connected by QR code allow free text at any time without the 24-hour window or templates.
+Kuraka-Adds-Es: Los buzones de WhatsApp conectados por código QR permiten enviar texto libre en cualquier momento sin ventana de 24 horas ni plantillas.
+---
+ .../main/src/features/conversation/ReplyBox.vue    |  4 ++--
+ .../src/features/conversation/ReplyBoxContent.vue  |  9 +++++++--
+ .../src/features/conversation/WhatsAppComposer.vue | 12 +++++++++---
+ .../conversation/WhatsAppConversationForm.vue      | 14 ++++++++++++--
+ .../src/features/conversation/whatsappTemplate.js  |  3 +++
+ .../features/conversation/whatsappTemplate.test.js | 11 ++++++++++-
+ internal/conversation/whatsapp.go                  |  4 ++++
+ internal/inbox/channel/whatsapp/whatsapp.go        |  2 ++
+ internal/inbox/channel/whatsapp/whatsapp_test.go   | 11 +++++++++++
+ 9 files changed, 60 insertions(+), 10 deletions(-)
+
+diff --git a/frontend/apps/main/src/features/conversation/ReplyBox.vue b/frontend/apps/main/src/features/conversation/ReplyBox.vue
+index 2c692010..705259b4 100644
+--- a/frontend/apps/main/src/features/conversation/ReplyBox.vue
++++ b/frontend/apps/main/src/features/conversation/ReplyBox.vue
+@@ -189,7 +189,7 @@ import { handleHTTPError } from '@shared-ui/utils/http.js'
+ import { getTextFromHTML } from '@shared-ui/utils/string'
+ import { EMITTER_EVENTS } from '@main/constants/emitterEvents.js'
+ import { MACRO_CONTEXT } from '@main/constants/conversation'
+-import { WHATSAPP_CHANNEL, isWhatsAppWindowOpen } from '@main/features/conversation/whatsappTemplate'
++import { WHATSAPP_CHANNEL, isWhatsAppQRInbox, isWhatsAppWindowOpen } from '@main/features/conversation/whatsappTemplate'
+ import { useUserStore } from '@main/stores/user'
+ import { useDraftManager } from '@main/composables/useDraftManager'
+ import api from '@main/api'
+@@ -532,7 +532,7 @@ const processSend = async (
+   }
+ 
+   if (!isPrivate && conversationStore.current.inbox_channel === WHATSAPP_CHANNEL) {
+-    if (!isWhatsAppWindowOpen(conversationStore.current)) {
++    if (!isWhatsAppQRInbox(currentInbox) && !isWhatsAppWindowOpen(conversationStore.current)) {
+       emitter.emit(EMITTER_EVENTS.SHOW_TOAST, {
+         variant: 'destructive',
+         description: t('conversation.whatsapp.error.windowClosed')
+diff --git a/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue b/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue
+index d6571a7a..388a03f9 100644
+--- a/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue
++++ b/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue
+@@ -202,7 +202,7 @@
+       class="mt-2"
+       :isFullscreen="isFullscreen"
+       :isWhatsApp="isWhatsAppReply"
+-      :showWhatsAppTemplate="isWhatsAppReply"
++      :showWhatsAppTemplate="isWhatsAppReply && !isWhatsAppQR"
+       :handleFileUpload="handleFileUpload"
+       :isSending="isSending"
+       :enableSend="enableSend"
+@@ -231,7 +231,8 @@ import { Maximize2, Minimize2, Minus, X } from 'lucide-vue-next'
+ import Editor from '@main/components/editor/ConversationEditor.vue'
+ import { hasInlineImage, hasPendingInlineUpload } from '@main/composables/useInlineImageUpload'
+ import { useConversationStore } from '@main/stores/conversation'
+-import { WHATSAPP_CHANNEL } from '@main/features/conversation/whatsappTemplate'
++import { useInboxStore } from '@main/stores/inbox'
++import { WHATSAPP_CHANNEL, isWhatsAppQRInbox } from '@main/features/conversation/whatsappTemplate'
+ import { useIsComposerCramped } from '@main/composables/useIsComposerCramped'
+ import { Input } from '@shared-ui/components/ui/input'
+ import { Button } from '@shared-ui/components/ui/button'
+@@ -377,6 +378,10 @@ const isWhatsAppReply = computed(
+     conversationStore.current?.inbox_channel === WHATSAPP_CHANNEL &&
+     messageType.value !== 'private_note'
+ )
++const inboxStore = useInboxStore()
++const isWhatsAppQR = computed(() =>
++  isWhatsAppQRInbox(inboxStore.inboxes.find((i) => i.id === conversationStore.current?.inbox_id))
++)
+ const isCramped = useIsComposerCramped()
+ const emitter = useEmitter()
+ const { t } = useI18n()
+diff --git a/frontend/apps/main/src/features/conversation/WhatsAppComposer.vue b/frontend/apps/main/src/features/conversation/WhatsAppComposer.vue
+index f193e413..dc7a1270 100644
+--- a/frontend/apps/main/src/features/conversation/WhatsAppComposer.vue
++++ b/frontend/apps/main/src/features/conversation/WhatsAppComposer.vue
+@@ -70,17 +70,19 @@ import {
+ import ReplyBox from './ReplyBox.vue'
+ import WhatsAppTemplatePicker from './WhatsAppTemplatePicker.vue'
+ import { useConversationStore } from '@main/stores/conversation'
++import { useInboxStore } from '@main/stores/inbox'
+ import { useEmitter } from '@main/composables/useEmitter'
+ import { EMITTER_EVENTS } from '@main/constants/emitterEvents.js'
+ import { handleHTTPError } from '@shared-ui/utils/http.js'
+ import api from '@main/api'
+-import { WHATSAPP_WINDOW_MS as WINDOW_MS, whatsAppWindowInboundAt } from './whatsappTemplate.js'
++import { WHATSAPP_WINDOW_MS as WINDOW_MS, isWhatsAppQRInbox, whatsAppWindowInboundAt } from './whatsappTemplate.js'
+ import { useWhatsAppTemplatePicker } from './useWhatsAppTemplatePicker.js'
+ 
+ const CLOSING_SOON_MS = 4 * 60 * 60 * 1000
+ 
+ const { t } = useI18n()
+ const conversationStore = useConversationStore()
++const inboxStore = useInboxStore()
+ const emitter = useEmitter()
+ const messageType = ref('reply')
+ 
+@@ -103,10 +105,14 @@ const windowRemainingMs = computed(() => {
+   return WINDOW_MS - (nowTick.value - ts)
+ })
+ 
+-const windowOpen = computed(() => windowRemainingMs.value > 0)
++const isQRInbox = computed(() =>
++  isWhatsAppQRInbox(inboxStore.inboxes.find((i) => i.id === conversationStore.current?.inbox_id))
++)
++
++const windowOpen = computed(() => isQRInbox.value || windowRemainingMs.value > 0)
+ 
+ const windowClosingSoon = computed(
+-  () => windowOpen.value && windowRemainingMs.value <= CLOSING_SOON_MS
++  () => !isQRInbox.value && windowOpen.value && windowRemainingMs.value <= CLOSING_SOON_MS
+ )
+ 
+ const windowExpiresIn = computed(() => {
+diff --git a/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue b/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
+index 7bde96b5..ff1847c9 100644
+--- a/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
++++ b/frontend/apps/main/src/features/conversation/WhatsAppConversationForm.vue
+@@ -148,14 +148,14 @@
+     </Alert>
+ 
+     <div v-else class="flex-1 flex flex-col min-h-0 px-3 pt-3">
+-      <Tabs v-model="mode" class="mb-2 shrink-0">
++      <Tabs v-if="!isQRInbox" v-model="mode" class="mb-2 shrink-0">
+         <TabsList>
+           <TabsTrigger value="message">{{ $t('globals.terms.message', 1) }}</TabsTrigger>
+           <TabsTrigger value="template">{{ $t('globals.terms.template', 1) }}</TabsTrigger>
+         </TabsList>
+       </Tabs>
+ 
+-      <template v-if="mode === 'message'">
++      <template v-if="isQRInbox || mode === 'message'">
+         <Editor
+           v-model:htmlContent="content"
+           v-model:textContent="contentText"
+@@ -224,6 +224,7 @@ import { useWhatsAppTemplatePicker } from './useWhatsAppTemplatePicker.js'
+ import WhatsAppTemplatePicker from './WhatsAppTemplatePicker.vue'
+ import { useContactSearch } from './useContactSearch.js'
+ import ContactSearchResults from './ContactSearchResults.vue'
++import { isWhatsAppQRInbox } from './whatsappTemplate.js'
+ import api from '@/api'
+ import { useNewConversationDraft } from './useNewConversationDraft.js'
+ import { useClearBlockedSelfAssignee } from './useClearBlockedSelfAssignee.js'
+@@ -268,6 +269,10 @@ const agentId = ref(userStore.userID ? String(userStore.userID) : 'none')
+ useClearBlockedSelfAssignee(() => agentId.value, () => (agentId.value = 'none'))
+ const loading = ref(false)
+ const mode = ref('message')
++// A number linked by QR code takes free text only.
++const isQRInbox = computed(() =>
++  isWhatsAppQRInbox(inboxStore.inboxes.find((i) => String(i.id) === inboxId.value))
++)
+ const content = ref('')
+ const contentText = ref('')
+ 
+@@ -304,6 +309,7 @@ onMounted(() => {
+     })
+   }
+   if (props.initialContact?.phone_number) selectContact(props.initialContact)
++  if (isQRInbox.value) mode.value = 'message'
+ })
+ 
+ defineExpose({ focus: () => phoneInputRef.value?.$el?.focus() })
+@@ -313,6 +319,10 @@ watch(inboxId, (id) => {
+     ? { templateId: templateDraft.templateId, params: templateDraft.templateParams }
+     : {}
+   templateDraft = null
++  if (isQRInbox.value) {
++    mode.value = 'message'
++    return
++  }
+   fetchTemplates(id, selection)
+ })
+ 
+diff --git a/frontend/apps/main/src/features/conversation/whatsappTemplate.js b/frontend/apps/main/src/features/conversation/whatsappTemplate.js
+index 71371205..2f7c396c 100644
+--- a/frontend/apps/main/src/features/conversation/whatsappTemplate.js
++++ b/frontend/apps/main/src/features/conversation/whatsappTemplate.js
+@@ -19,6 +19,9 @@ export const canEditWhatsAppTemplate = (template) =>
+   (template.buttons || []).length <= 3 &&
+   ['APPROVED', 'REJECTED', 'PAUSED'].includes(template.status)
+ 
++// A number linked by QR code (Kuraka) sends free text at any time: no 24h window and no templates.
++export const isWhatsAppQRInbox = (inbox) => inbox?.config?.connected_by_qr === true
++
+ export const whatsAppWindowInboundAt = (conversation) => {
+   const ts = conversation?.contact_last_inbound_at
+   return ts ? new Date(ts).getTime() : 0
+diff --git a/frontend/apps/main/src/features/conversation/whatsappTemplate.test.js b/frontend/apps/main/src/features/conversation/whatsappTemplate.test.js
+index afc0d662..ace078c1 100644
+--- a/frontend/apps/main/src/features/conversation/whatsappTemplate.test.js
++++ b/frontend/apps/main/src/features/conversation/whatsappTemplate.test.js
+@@ -1,5 +1,5 @@
+ import { describe, expect, it } from 'vitest'
+-import { canEditWhatsAppTemplate, supportsWhatsAppTemplateContent } from './whatsappTemplate.js'
++import { canEditWhatsAppTemplate, isWhatsAppQRInbox, supportsWhatsAppTemplateContent } from './whatsappTemplate.js'
+ 
+ const template = {
+   name: 'order_update',
+@@ -45,3 +45,12 @@ describe('editable WhatsApp templates', () => {
+     )
+   })
+ })
++
++describe('WhatsApp inbox linked by QR code', () => {
++  it('is set only by connected_by_qr', () => {
++    expect(isWhatsAppQRInbox({ config: { connected_by_qr: true } })).toBe(true)
++    expect(isWhatsAppQRInbox({ config: { connected_by_qr: false } })).toBe(false)
++    expect(isWhatsAppQRInbox({ config: {} })).toBe(false)
++    expect(isWhatsAppQRInbox(undefined)).toBe(false)
++  })
++})
+diff --git a/internal/conversation/whatsapp.go b/internal/conversation/whatsapp.go
+index e7a8bd1d..8b56f3ff 100644
+--- a/internal/conversation/whatsapp.go
++++ b/internal/conversation/whatsapp.go
+@@ -321,6 +321,10 @@ func (m *Manager) prepareWhatsAppOutbound(inboxRecord imodels.Inbox, conversatio
+ 		// A new conversation has no inbound message yet. Meta then decides whether free text is allowed.
+ 		skipWindow, _ := metaMap[MetaWhatsAppSkipWindowCheck].(bool)
+ 		delete(metaMap, MetaWhatsAppSkipWindowCheck)
++		var waCfg whatsappChannel.Config
++		if err := json.Unmarshal(inboxRecord.Config, &waCfg); err == nil && waCfg.ConnectedByQR {
++			skipWindow = true
++		}
+ 		if !skipWindow && !m.whatsAppWindowOpen(conv.ContactID, conv.InboxID) {
+ 			return content, envelope.NewError(envelope.InputError, m.i18n.T("conversation.whatsapp.error.windowClosed"), nil)
+ 		}
+diff --git a/internal/inbox/channel/whatsapp/whatsapp.go b/internal/inbox/channel/whatsapp/whatsapp.go
+index 04b9f8be..cba7f46d 100644
+--- a/internal/inbox/channel/whatsapp/whatsapp.go
++++ b/internal/inbox/channel/whatsapp/whatsapp.go
+@@ -68,6 +68,8 @@ type Config struct {
+ 	AppSecret          string `json:"app_secret"`
+ 	WebhookVerifyToken string `json:"webhook_verify_token"`
+ 	APIVersion         string `json:"api_version"`
++	// ConnectedByQR marks a number linked by QR code: it can send free text at any time, so the 24h window does not apply.
++	ConnectedByQR bool `json:"connected_by_qr"`
+ 
+ 	CSATTemplateLanguage   string `json:"csat_template_language"`
+ 	CSATTemplateBody       string `json:"csat_template_body"`
+diff --git a/internal/inbox/channel/whatsapp/whatsapp_test.go b/internal/inbox/channel/whatsapp/whatsapp_test.go
+index 362f9c8d..1c4f2cd3 100644
+--- a/internal/inbox/channel/whatsapp/whatsapp_test.go
++++ b/internal/inbox/channel/whatsapp/whatsapp_test.go
+@@ -622,3 +622,14 @@ func textMessage(body string) models.OutboundMessage {
+ 		Meta:        json.RawMessage(`{"whatsapp":{"to_phone":"919876543210"}}`),
+ 	}
+ }
++
++func TestConfigConnectedByQR(t *testing.T) {
++	var cfg Config
++	if err := json.Unmarshal([]byte(`{"phone_number_id":"1","connected_by_qr":true}`), &cfg); err != nil || !cfg.ConnectedByQR {
++		t.Fatalf("connected_by_qr not read: %+v %v", cfg, err)
++	}
++	out, _ := json.Marshal(cfg)
++	if !strings.Contains(string(out), `"connected_by_qr":true`) {
++		t.Fatalf("connected_by_qr dropped on round trip: %s", out)
++	}
++}
