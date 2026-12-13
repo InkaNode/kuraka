@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.3] - 2026-12-13
+
+### Fixed
+
+- **WhatsApp by QR code**: inboxes connected by QR code can always send free text, from the Desk and the API, with no 24-hour reply window. They no longer show the closed-window notice or the template button, since templates only work with Meta's official API. Inboxes on Meta's official API keep the 24-hour rule and templates. Existing QR code inboxes are updated when Kuraka starts.
+
 ## [0.5.2] - 2026-12-06
 
 ### Changed
