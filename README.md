@@ -68,7 +68,22 @@ You need a VPS with 2 GB of RAM or more, Docker with Compose, ports 25, 80, 443,
 
 ## Versions
 
-### 0.5.2 (2026-12-06, current)
+### 0.5.3 (2026-12-13, current)
+
+This release lets WhatsApp inboxes connected by QR code send free text at any time.
+
+#### Libredesk patches
+
+- Skip the 24-hour reply window on WhatsApp inboxes connected by QR code, from the Desk and the API, and hide the closed-window notice and the template button there. Inboxes on Meta's official API keep the 24-hour rule and templates.
+
+#### Kuraka
+
+- Mark WhatsApp inboxes connected by QR code in Libredesk, including existing ones when Kuraka starts.
+
+<details>
+<summary>Older versions</summary>
+
+### 0.5.2 (2026-12-06)
 
 This release moves the helpdesk to Libredesk `v2.10.0` and keeps every Kuraka improvement.
 
@@ -79,9 +94,6 @@ This release moves the helpdesk to Libredesk `v2.10.0` and keeps every Kuraka im
 #### Kuraka
 
 - Accept Libredesk `v2.10.x` helpdesks. Update each one from **System > Updates**; its database is updated on the first start.
-
-<details>
-<summary>Older versions</summary>
 
 ### 0.5.1 (2026-12-03)
 
