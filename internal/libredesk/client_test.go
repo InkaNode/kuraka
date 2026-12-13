@@ -595,3 +595,33 @@ func TestLiveChatFlow(t *testing.T) {
 		t.Fatalf("CreateTeam = %d %v %v", id, team, err)
 	}
 }
+
+func TestMarkWhatsAppQR(t *testing.T) {
+	var puts []map[string]any
+	c := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		checkAuth(t, r)
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/inboxes/5":
+			io.WriteString(w, `{"status":"success","data":{"id":5,"name":"QR","channel":"whatsapp","config":{"phone_number_id":"1","waba_id":"2","access_token":"••••••••••","app_secret":"••••••••••","webhook_verify_token":"••••••••••","api_version":"v26.0"}}}`)
+		case "GET /api/v1/inboxes/6":
+			io.WriteString(w, `{"status":"success","data":{"id":6,"name":"QR","channel":"whatsapp","config":{"phone_number_id":"1","connected_by_qr":true}}}`)
+		case "PUT /api/v1/inboxes/5":
+			var body map[string]any
+			json.NewDecoder(r.Body).Decode(&body)
+			puts = append(puts, body)
+			io.WriteString(w, `{"status":"success","data":{}}`)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+	})
+	if err := c.MarkWhatsAppQR(t.Context(), 5); err != nil || len(puts) != 1 {
+		t.Fatalf("mark: %v, %d puts", err, len(puts))
+	}
+	cfg := puts[0]["config"].(map[string]any)
+	if cfg["connected_by_qr"] != true || cfg["api_version"] != "v26.0" || cfg["access_token"] != "••••••••••" {
+		t.Fatalf("config: %v", cfg)
+	}
+	if err := c.MarkWhatsAppQR(t.Context(), 6); err != nil || len(puts) != 1 {
+		t.Fatalf("already marked was written: %v, %d puts", err, len(puts))
+	}
+}

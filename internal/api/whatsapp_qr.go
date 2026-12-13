@@ -92,9 +92,10 @@ func (s *Server) createWhatsAppQR(_ http.ResponseWriter, r *http.Request) (any, 
 		return nil, err
 	}
 	// Libredesk checks the credentials with the bridge while it creates the inbox.
+	// ConnectedByQR tells it to skip the 24 hour reply window and the templates.
 	token := rand.Text()
 	inboxID, err := client.CreateWhatsApp(r.Context(), libredesk.WhatsApp{Name: in.Name, PhoneNumberID: c.PhoneNumberID,
-		WABAID: c.WABAID, AccessToken: c.AccessToken, AppSecret: c.AppSecret}, token)
+		WABAID: c.WABAID, AccessToken: c.AccessToken, AppSecret: c.AppSecret, ConnectedByQR: true}, token)
 	if err != nil {
 		s.dropQRChannel(r.Context(), c.ID, nil, 0)
 		return nil, whatsAppFailure("WhatsApp channel creation failed", err)

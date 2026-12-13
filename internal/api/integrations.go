@@ -52,6 +52,7 @@ type HelpdeskAPI interface {
 	CreateWhatsApp(context.Context, libredesk.WhatsApp, string) (int64, error)
 	GetWhatsApp(context.Context, int64) (libredesk.WhatsApp, error)
 	UpdateWhatsApp(context.Context, int64, libredesk.WhatsApp, string) error
+	MarkWhatsAppQR(context.Context, int64) error
 	CreateMetaInbox(context.Context, libredesk.MetaInbox) (int64, error)
 }
 

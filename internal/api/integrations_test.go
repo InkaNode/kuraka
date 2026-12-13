@@ -133,6 +133,7 @@ type fakeHelpdesk struct {
 	inboxes                       []libredesk.Inbox
 	domains                       map[int64]string
 	domainCalls                   int
+	qrCalls                       int
 }
 
 func (f *fakeHelpdesk) ApplyBranding(_ context.Context, name, logo, favicon, root string) error {

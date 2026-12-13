@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/InkaNode/kuraka/internal/libredesk"
+	"github.com/InkaNode/kuraka/internal/store"
 )
 
 func (f *fakeHelpdesk) CreateWhatsApp(_ context.Context, w libredesk.WhatsApp, token string) (int64, error) {
@@ -45,6 +46,19 @@ func (f *fakeHelpdesk) UpdateWhatsApp(_ context.Context, id int64, w libredesk.W
 		w.AppSecret = old.AppSecret
 	}
 	f.whatsApps[id], f.whatsAppTokens[id] = w, token
+	return nil
+}
+
+func (f *fakeHelpdesk) MarkWhatsAppQR(_ context.Context, id int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	w, ok := f.whatsApps[id]
+	if !ok {
+		return libredesk.ErrNotFound
+	}
+	f.qrCalls++
+	w.ConnectedByQR = true
+	f.whatsApps[id] = w
 	return nil
 }
 
@@ -105,5 +119,35 @@ func TestWhatsAppChannels(t *testing.T) {
 	ca.do("DELETE", path, nil, 204)
 	if len(hd.deleted) != 1 || hd.deleted[0] != 200 || len(array(t, ca.do("GET", base, nil, 200))) != 0 {
 		t.Fatalf("deleted: %v", hd.deleted)
+	}
+}
+
+func TestSyncQRInboxes(t *testing.T) {
+	h, _, hd := integrations(t)
+	a := h.tenant("A")
+	da := h.domain(a, "a.test")
+	ha := helpdesk(t, h.admin(a, "a@admin.test"), a)
+	ctx := context.Background()
+	hd.whatsApps = map[int64]libredesk.WhatsApp{7: {Name: "Meta"}, 8: {Name: "QR"}, 9: {Name: "Gone"}}
+	// Inbox 7 is a Meta Cloud API inbox (no QR channel); inbox 8 is a QR channel; 9 no longer exists in Libredesk.
+	for _, inbox := range []int64{8, 10} {
+		mc, err := h.st.CreateMetaChannel(ctx, store.MetaChannel{DomainID: da, HelpdeskID: ha, Channel: "whatsapp", InboxID: inbox, Name: "QR"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wc, err := h.st.CreateWAChannel(ctx, store.WAChannel{DomainID: da, HelpdeskID: ha, Name: "QR", PhoneNumberID: fmt.Sprint(inbox), WABAID: fmt.Sprint("w", inbox)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.st.LinkWAChannel(ctx, wc.ID, mc.ID, inbox); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.s.syncQRInboxes(ctx)
+	if !hd.whatsApps[8].ConnectedByQR || hd.whatsApps[7].ConnectedByQR || hd.whatsApps[9].ConnectedByQR {
+		t.Fatalf("flags: %+v", hd.whatsApps)
+	}
+	if hd.qrCalls != 1 {
+		t.Fatalf("qr calls = %d", hd.qrCalls)
 	}
 }

@@ -38,6 +38,7 @@ func (s *Server) StartInboxDomains(ctx context.Context) <-chan struct{} {
 			case <-timer.C:
 			}
 			s.syncInboxDomains(ctx)
+			s.syncQRInboxes(ctx)
 			timer.Reset(inboxDomainsEvery)
 		}
 	}()
@@ -86,4 +87,39 @@ func (s *Server) syncHelpdeskInboxDomains(ctx context.Context, h store.Helpdesk)
 		}
 	}
 	return failed
+}
+
+// syncQRInboxes marks the Libredesk inbox of every QR channel with
+// connected_by_qr, so channels made before the flag existed lose the 24 hour
+// window too. It is idempotent: an inbox that has the flag is only read. A
+// failure is logged and the next channel goes on.
+func (s *Server) syncQRInboxes(ctx context.Context) {
+	channels, err := s.st.ListWAChannels(ctx, 0)
+	if err != nil {
+		s.log.Warn("qr inboxes: list channels failed", "error", err)
+		return
+	}
+	clients := map[int64]HelpdeskAPI{}
+	for _, c := range channels {
+		if c.InboxID == 0 {
+			continue
+		}
+		client, ok := clients[c.HelpdeskID]
+		if !ok {
+			h, err := s.st.GetHelpdesk(ctx, c.HelpdeskID)
+			if err == nil && h.Status != "pending" {
+				client, err = s.helpdeskClient(h)
+			}
+			if err != nil {
+				s.log.Warn("qr inboxes: helpdesk unavailable", "helpdesk_id", c.HelpdeskID, "error", err)
+			}
+			clients[c.HelpdeskID] = client
+		}
+		if client == nil {
+			continue
+		}
+		if err := client.MarkWhatsAppQR(ctx, c.InboxID); err != nil && !errors.Is(err, libredesk.ErrNotFound) && ctx.Err() == nil {
+			s.log.Warn("qr inbox flag failed", "channel", c.ID, "inbox_id", c.InboxID, "error", err)
+		}
+	}
 }
