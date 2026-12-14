@@ -4,6 +4,21 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.5] - 2026-12-13
+
+### Added
+
+- **Inbox signature**: each Desk inbox can have a signature, set in **Admin > Inboxes > Edit inbox > Signature**. Email inboxes take formatted text and a logo; WhatsApp, Instagram and Messenger take short plain text. It is added at the end of every public agent reply, from the Desk and the API, shown under the editor, and skipped for private notes, automations, CSAT surveys, WhatsApp templates, messages that already end with it, and replies marked **No signature**.
+
+### Changed
+
+- **Webmail on Stalwart WebUI 2.2.0**: the webmail moves to WebUI 2.2.0 and keeps Kuraka's branding, the menu for Kuraka-managed views and the Spanish translation. **System > Updates** offers it.
+
+### Fixed
+
+- **Webmail design**: the customization works again with Stalwart 1.2.4, which moved the views schema, so the webmail no longer falls back to its original design with "Views schema" listed as a problem.
+- **Info tips** open next to their icon on every screen.
+
 ## [0.5.4] - 2026-12-13
 
 ### Fixed
