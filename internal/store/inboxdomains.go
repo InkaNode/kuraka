@@ -14,6 +14,7 @@ func (s *Store) InboxDomains(ctx context.Context, helpdeskID int64) (map[int64]s
 		UNION SELECT domain_id, inbox_id FROM livechats WHERE helpdesk_id = ?1
 		UNION SELECT domain_id, inbox_id FROM meta_channels WHERE helpdesk_id = ?1
 		UNION SELECT domain_id, inbox_id FROM rizamo_channels WHERE helpdesk_id = ?1
+		UNION SELECT domain_id, inbox_id FROM rizamo_inboxes WHERE helpdesk_id = ?1
 	) x JOIN domains d ON d.id = x.domain_id WHERE x.inbox_id > 0`, helpdeskID)
 	if err != nil {
 		return nil, storeError("list inbox domains", err)

@@ -178,3 +178,191 @@ func (s *Store) PruneRizamoEvents(ctx context.Context, before time.Time) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM rizamo_events WHERE payload = '' AND created_at < ?`, before.Unix())
 	return storeError("prune rizamo events", err)
 }
+
+// RizamoAccount is a connected Rizamo social account bound to a domain.
+type RizamoAccount struct {
+	ID        int64
+	DomainID  int64
+	AccountID string
+	ProfileID string
+	Network   string
+	Handle    string
+	Name      string
+	CreatedAt time.Time
+}
+
+// RizamoInbox is a Libredesk social inbox bound to one (account_id, kind).
+type RizamoInbox struct {
+	ID               int64
+	AccountID        string
+	DomainID         int64
+	HelpdeskID       int64
+	InboxID          int64
+	Kind             string
+	Name             string
+	ProvisionID      string
+	Status           string
+	BearerHash       string
+	WebhookSecretEnc string
+	CreatedAt        time.Time
+}
+
+const rizamoAccountColumns = `id, domain_id, account_id, profile_id, network, handle, name, created_at`
+
+func scanRizamoAccount(row scanner) (RizamoAccount, error) {
+	var a RizamoAccount
+	var created int64
+	err := row.Scan(&a.ID, &a.DomainID, &a.AccountID, &a.ProfileID, &a.Network, &a.Handle, &a.Name, &created)
+	a.CreatedAt = utcTime(created)
+	return a, err
+}
+
+const rizamoInboxColumns = `id, account_id, domain_id, helpdesk_id, inbox_id, kind, name,
+	provision_id, status, bearer_hash, webhook_secret_enc, created_at`
+
+func scanRizamoInbox(row scanner) (RizamoInbox, error) {
+	var in RizamoInbox
+	var created int64
+	err := row.Scan(&in.ID, &in.AccountID, &in.DomainID, &in.HelpdeskID, &in.InboxID, &in.Kind, &in.Name,
+		&in.ProvisionID, &in.Status, &in.BearerHash, &in.WebhookSecretEnc, &created)
+	in.CreatedAt = utcTime(created)
+	return in, err
+}
+
+func (s *Store) GetRizamoAccount(ctx context.Context, accountID string) (RizamoAccount, error) {
+	a, err := scanRizamoAccount(s.db.QueryRowContext(ctx, `SELECT `+rizamoAccountColumns+` FROM rizamo_accounts WHERE account_id = ?`, accountID))
+	return a, storeError("get rizamo account", err)
+}
+
+// ReserveRizamoInbox ensures the account belongs to the domain and reserves
+// (account_id, kind). A repeated reserve for the same domain returns the
+// existing row; another domain's account returns ErrConflict.
+func (s *Store) ReserveRizamoInbox(ctx context.Context, acc RizamoAccount, in RizamoInbox) (RizamoInbox, error) {
+	if in.AccountID == "" {
+		in.AccountID = acc.AccountID
+	}
+	if in.DomainID == 0 {
+		in.DomainID = acc.DomainID
+	}
+	if in.Status == "" {
+		in.Status = "provisioning"
+	}
+	now := creationTime(in.CreatedAt)
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return RizamoInbox{}, storeError("reserve rizamo inbox", err)
+	}
+	defer tx.Rollback()
+
+	existingAcc, err := scanRizamoAccount(tx.QueryRowContext(ctx, `SELECT `+rizamoAccountColumns+` FROM rizamo_accounts WHERE account_id = ?`, acc.AccountID))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return RizamoInbox{}, storeError("reserve rizamo inbox", err)
+	}
+	if err == nil {
+		if existingAcc.DomainID != acc.DomainID {
+			return RizamoInbox{}, storeError("reserve rizamo inbox", ErrConflict)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE rizamo_accounts SET
+			profile_id = CASE WHEN ? != '' THEN ? ELSE profile_id END,
+			network = CASE WHEN ? != '' THEN ? ELSE network END,
+			handle = CASE WHEN ? != '' THEN ? ELSE handle END,
+			name = CASE WHEN ? != '' THEN ? ELSE name END
+			WHERE account_id = ?`,
+			acc.ProfileID, acc.ProfileID, acc.Network, acc.Network,
+			acc.Handle, acc.Handle, acc.Name, acc.Name, acc.AccountID); err != nil {
+			return RizamoInbox{}, storeError("reserve rizamo inbox", err)
+		}
+	} else {
+		accCreated := creationTime(acc.CreatedAt)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO rizamo_accounts
+			(domain_id, account_id, profile_id, network, handle, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			acc.DomainID, acc.AccountID, acc.ProfileID, acc.Network, acc.Handle, acc.Name, accCreated.Unix()); err != nil {
+			return RizamoInbox{}, storeError("reserve rizamo inbox", err)
+		}
+	}
+
+	existingIn, err := scanRizamoInbox(tx.QueryRowContext(ctx, `SELECT `+rizamoInboxColumns+` FROM rizamo_inboxes WHERE account_id = ? AND kind = ?`, in.AccountID, in.Kind))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return RizamoInbox{}, storeError("reserve rizamo inbox", err)
+	}
+	if err == nil {
+		if existingIn.DomainID != in.DomainID {
+			return RizamoInbox{}, storeError("reserve rizamo inbox", ErrConflict)
+		}
+		if err := tx.Commit(); err != nil {
+			return RizamoInbox{}, storeError("reserve rizamo inbox", err)
+		}
+		return existingIn, nil
+	}
+
+	in.CreatedAt = now
+	res, err := tx.ExecContext(ctx, `INSERT INTO rizamo_inboxes
+		(account_id, domain_id, helpdesk_id, inbox_id, kind, name, provision_id, status, bearer_hash, webhook_secret_enc, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		in.AccountID, in.DomainID, in.HelpdeskID, in.InboxID, in.Kind, in.Name,
+		in.ProvisionID, in.Status, in.BearerHash, in.WebhookSecretEnc, in.CreatedAt.Unix())
+	if err != nil {
+		return RizamoInbox{}, storeError("reserve rizamo inbox", err)
+	}
+	in.ID, err = res.LastInsertId()
+	if err != nil {
+		return RizamoInbox{}, storeError("reserve rizamo inbox", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return RizamoInbox{}, storeError("reserve rizamo inbox", err)
+	}
+	return in, nil
+}
+
+func (s *Store) rizamoInbox(ctx context.Context, where string, args ...any) (RizamoInbox, error) {
+	in, err := scanRizamoInbox(s.db.QueryRowContext(ctx, `SELECT `+rizamoInboxColumns+` FROM rizamo_inboxes `+where, args...))
+	return in, storeError("get rizamo inbox", err)
+}
+
+func (s *Store) GetRizamoInbox(ctx context.Context, id int64) (RizamoInbox, error) {
+	return s.rizamoInbox(ctx, `WHERE id = ?`, id)
+}
+
+func (s *Store) GetRizamoInboxByAccountKind(ctx context.Context, accountID, kind string) (RizamoInbox, error) {
+	return s.rizamoInbox(ctx, `WHERE account_id = ? AND kind = ?`, accountID, kind)
+}
+
+func (s *Store) GetRizamoInboxByInbox(ctx context.Context, helpdeskID, inboxID int64) (RizamoInbox, error) {
+	return s.rizamoInbox(ctx, `WHERE helpdesk_id = ? AND inbox_id = ?`, helpdeskID, inboxID)
+}
+
+func (s *Store) GetRizamoInboxByBearer(ctx context.Context, bearerHash string) (RizamoInbox, error) {
+	return s.rizamoInbox(ctx, `WHERE bearer_hash = ?`, bearerHash)
+}
+
+// ListRizamoInboxes returns the domain's social inboxes, or all when domainID is 0.
+func (s *Store) ListRizamoInboxes(ctx context.Context, domainID int64) ([]RizamoInbox, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+rizamoInboxColumns+` FROM rizamo_inboxes
+		WHERE ? = 0 OR domain_id = ? ORDER BY id`, domainID, domainID)
+	if err != nil {
+		return nil, storeError("list rizamo inboxes", err)
+	}
+	defer rows.Close()
+	out := make([]RizamoInbox, 0)
+	for rows.Next() {
+		in, err := scanRizamoInbox(rows)
+		if err != nil {
+			return nil, storeError("list rizamo inboxes", err)
+		}
+		out = append(out, in)
+	}
+	return out, storeError("list rizamo inboxes", rows.Err())
+}
+
+func (s *Store) ActivateRizamoInbox(ctx context.Context, id, inboxID int64) error {
+	return s.execOne(ctx, "activate rizamo inbox", `UPDATE rizamo_inboxes SET inbox_id = ?, status = 'active' WHERE id = ?`, inboxID, id)
+}
+
+func (s *Store) DisableRizamoInbox(ctx context.Context, id int64) error {
+	return s.execOne(ctx, "disable rizamo inbox", `UPDATE rizamo_inboxes SET status = 'disabled' WHERE id = ?`, id)
+}
+
+func (s *Store) DeleteRizamoInbox(ctx context.Context, id int64) error {
+	return s.execOne(ctx, "delete rizamo inbox", `DELETE FROM rizamo_inboxes WHERE id = ?`, id)
+}
