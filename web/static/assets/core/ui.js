@@ -44,25 +44,35 @@ export function table({ columns, rows, empty }) {
         ? rows.map(row => h('tr', {}, columns.map(column => h('td', { class: column.className }, column.render(row)))))
         : h('tr', {}, h('td', { colspan: Math.max(columns.length, 1) }, empty || emptyState({ title: t('empty.title'), text: t('empty.text') }))))));
 }
+function closeTips() {
+  for (const tip of document.querySelectorAll('.tip.open')) tip.classList.remove('open');
+}
+window.addEventListener('scroll', closeTips, true);
+window.addEventListener('resize', closeTips);
+
 // Info icon whose text shows on hover, focus or tap; Esc hides it.
 export function infoTip(text) {
   const bubble = h('span', { class: 'tip-text', 'aria-hidden': 'true' }, text);
   function place() {
-    const { left, right, top } = tip.getBoundingClientRect();
+    const { right, top, bottom } = btn.getBoundingClientRect();
     const { width, height } = bubble.getBoundingClientRect();
-    const viewport = document.documentElement.clientWidth;
-    const start = right < width;
-    tip.classList.toggle('tip-start', start);
-    tip.classList.toggle('tip-center', start && left + width > viewport);
-    tip.classList.toggle('tip-end', right > viewport);
-    tip.classList.toggle('tip-below', top < height + 4);
+    const gap = 4;
+    const margin = 8;
+    const below = top < height + gap;
+    const left = Math.max(margin, Math.min(right - width, document.documentElement.clientWidth - width - margin));
+    const style = bubble.style;
+    style.setProperty('top', `${below ? bottom + gap : top - height - gap}px`);
+    style.setProperty('left', `${left}px`);
+    tip.classList.toggle('tip-below', below);
+    tip.classList.add('open');
   }
-  const tip = h('span', { class: 'tip', onmouseenter: place, onmouseleave: () => tip.classList.remove('closed') },
-    h('button', { type: 'button', class: 'tip-btn', 'aria-label': text,
-      onfocus: place, onclick: event => { event.currentTarget.focus(); place(); },
-      onkeydown: event => { if (event.key === 'Escape') tip.classList.add('closed'); },
-      onblur: () => tip.classList.remove('closed') }, svgIcon('info', { size: 16 })),
-    bubble);
+  const close = () => tip.classList.remove('open');
+  const btn = h('button', { type: 'button', class: 'tip-btn', 'aria-label': text,
+    onfocus: place, onclick: () => { btn.focus(); place(); },
+    onkeydown: event => { if (event.key === 'Escape') close(); },
+    onblur: () => { if (!tip.matches(':hover')) close(); } }, svgIcon('info', { size: 16 }));
+  const tip = h('span', { class: 'tip', onmouseenter: place,
+    onmouseleave: () => { if (document.activeElement !== btn) close(); } }, btn, bubble);
   return tip;
 }
 export function badge(text, kind = 'neutral') { return h('span', { class: ['badge', kind] }, text); }
