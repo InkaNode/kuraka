@@ -144,7 +144,7 @@ func TestAddonDisabledAndAdmin(t *testing.T) {
 		if len(row) != 3 || row["disabled"] != false || row["report"] != nil {
 			t.Fatal(row)
 		}
-		if app == "stalwart" && (len(supported) != 2 || supported["stalwart"] != "1.2" || supported["webui"] != "2.0") ||
+		if app == "stalwart" && (len(supported) != 2 || supported["stalwart"] != "1.2" || supported["webui"] != "2.2") ||
 			app == "desk" && (len(supported) != 1 || supported["libredesk"] != "2.10") {
 			t.Fatal(supported)
 		}
@@ -223,7 +223,7 @@ func TestAddonReports(t *testing.T) {
 	if view["stalwart"].(map[string]any)["report"] != nil {
 		t.Fatal(view)
 	}
-	addonRequest(t, h, "POST", "/_kuraka/addon/stalwart/report", `{"version":"v2.1.2","missing":["brand-logo","nav-links","view-schema"]}`, 204)
+	addonRequest(t, h, "POST", "/_kuraka/addon/stalwart/report", `{"version":"v2.2.0","missing":["brand-logo","nav-links","view-schema"]}`, 204)
 	view = object(t, h.root.do("GET", "/addons", nil, 200))
 	missing := view["stalwart"].(map[string]any)["report"].(map[string]any)["missing"].([]any)
 	if len(missing) != 3 || missing[0] != "brand-logo" || missing[1] != "nav-links" || missing[2] != "view-schema" {
