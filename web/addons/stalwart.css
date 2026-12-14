@@ -10,7 +10,7 @@
   --highlight-strong: var(--kuraka-highlight-strong, #f7d5db);
   --shadow-primary: 0 8px 20px -12px color-mix(in srgb, var(--kuraka-color, #db2d54) 80%, transparent);
 }
-.dark.kuraka-stalwart {
+:root.dark.kuraka-stalwart {
   --primary: var(--kuraka-color, #db2d54);
   --primary-hover: var(--kuraka-color-hover, #e8476b);
   --primary-foreground: var(--kuraka-color-foreground, #ffffff);
