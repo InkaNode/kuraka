@@ -3,13 +3,14 @@
   const navGroup = 'button[data-state][aria-expanded]';
   const search = '[data-slot="dialog-content"] [data-slot="command"]';
   const searchItems = `${search} [data-slot="command-item"]`;
+  const logo = ':is(img, svg, span.font-display):not([data-kuraka-logo])';
   const probes = {
     sidebar: '#app-sidebar',
     'sidebar-toggle': 'header [aria-controls="app-sidebar"][aria-expanded]',
     'nav-links': `#app-sidebar nav :is(a[href], button[aria-describedby], ${navGroup})`,
     'user-menu': 'header [data-slot="dropdown-menu-trigger"]',
-    'brand-logo': 'header a:is([href="/"], [href="/admin"], [href="/admin/"], [href="/account"], [href="/account/"]) > :is(img, svg):not([data-kuraka-logo]), '
-      + '#root .tile:has(form #username) > div > :is(img, svg):not([data-kuraka-logo]), #root > div > header > svg.h-7[aria-label], '
+    'brand-logo': `header a:is([href="/"], [href="/admin"], [href="/admin/"], [href="/account"], [href="/account/"]) > ${logo}, `
+      + `#root .tile:has(form #username) > div > ${logo}, #root > div > header > svg.h-7[aria-label], `
       + '#logo-wrap > :is(img:not([data-kuraka-logo]), svg[aria-label="Stalwart"])',
     'search-items': `${searchItems}[data-value*="|"]`,
   };
@@ -65,9 +66,15 @@
       try { token = JSON.parse(sessionStorage.getItem('stalwart-auth'))?.state?.accessToken; } catch { return; }
       if (!token || (token === schemaToken && !retry)) return;
       schemaToken = token;
-      schemaRequest = fetch('/api/schema', { headers: { Authorization: `Bearer ${token}` }, redirect: 'error' })
+      // Stalwart can redirect to the immutable /api/schema/<hash> URL.
+      schemaRequest = fetch('/api/schema', { headers: { Authorization: `Bearer ${token}` }, mode: 'same-origin' })
         .then(response => { if (!response.ok) throw new Error('Schema unavailable'); return response.json(); })
-        .then(value => { if (value?.objects && Array.isArray(value.layouts)) schema = value; })
+        .then(value => {
+          if (value?.objects && typeof value.objects === 'object' && !Array.isArray(value.objects) && Array.isArray(value.layouts)) {
+            schema = value;
+            failed.delete('view-schema');
+          }
+        })
         .catch(() => { /* The compatibility check retries before restoring navigation. */ })
         .finally(() => { schemaRequest = null; schedule(); });
       return schemaRequest;
@@ -104,7 +111,7 @@
           if (original.getAttribute('src') !== config.logo) original.setAttribute('src', config.logo);
         } else if (!original.hasAttribute('data-kuraka-logo-original')) {
           const image = document.createElement('img');
-          image.src = config.logo; image.alt = config.name || original.getAttribute('aria-label') || '';
+          image.src = config.logo; image.alt = config.name || original.getAttribute('aria-label') || original.textContent.trim();
           image.className = 'h-7 w-auto max-w-[220px] object-contain';
           image.setAttribute('data-kuraka-logo', '');
           // Keep React's original node in place, so reconciliation can still remove it.
@@ -116,7 +123,9 @@
       });
       const trigger = document.querySelector(probes['user-menu']);
       const menu = !failed.has('user-menu') && trigger && document.getElementById(trigger.getAttribute('aria-controls'));
-      const hide = admin() && !showAll && !['sidebar', 'sidebar-toggle', 'nav-links', 'view-schema'].some(id => failed.has(id));
+      const patchedViews = trigger?.hasAttribute('data-kuraka-views');
+      const hide = admin() && schema && !patchedViews && !showAll
+        && !['sidebar', 'sidebar-toggle', 'nav-links', 'view-schema'].some(id => failed.has(id));
       document.querySelectorAll('[data-kuraka-hidden]').forEach(node => setHidden(node, false));
       if (hide) {
         document.querySelectorAll('#app-sidebar nav a[href]').forEach(link => {
@@ -160,7 +169,7 @@
           if (item.nextElementSibling?.matches('[data-slot="dropdown-menu-separator"]')) setHidden(item.nextElementSibling, true);
         });
       }
-      const target = admin() ? menu || (!failed.has('sidebar') && document.querySelector(probes.sidebar)) : null;
+      const target = admin() && !patchedViews ? menu || (!failed.has('sidebar') && document.querySelector(probes.sidebar)) : null;
       if (target) {
         const es = (document.documentElement.lang || navigator.language).toLowerCase().startsWith('es');
         const label = showAll
