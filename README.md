@@ -68,16 +68,34 @@ You need a VPS with 2 GB of RAM or more, Docker with Compose, ports 25, 80, 443,
 
 ## Versions
 
-### 0.5.4 (2026-12-13, current)
+### 0.5.5 (2026-12-13, current)
+
+This release adds inbox signatures, moves the webmail to Stalwart WebUI `v2.2.0` and fixes info tips.
+
+#### Libredesk patches
+
+- Add a signature per inbox (**Admin > Inboxes > Edit inbox > Signature**): formatted text and a logo for email, short plain text for WhatsApp, Instagram and Messenger. It is added to public agent replies from the Desk and the API, with a preview under the editor and a **No signature** option, and never to private notes, automations, CSAT surveys or WhatsApp templates.
+
+#### Stalwart WebUI patches
+
+- Update Stalwart WebUI to `v2.2.0` and port Kuraka's branding, the Kuraka-managed views menu and the Spanish translation.
+
+#### Kuraka
+
+- Accept WebUI `v2.2.x` and offer it in **System > Updates**.
+- Follow Stalwart 1.2.4's views schema redirect, so the webmail keeps Kuraka's design, and keep the brand color in dark mode.
+- Open info tips next to their icon.
+
+<details>
+<summary>Older versions</summary>
+
+### 0.5.4 (2026-12-13)
 
 This release fixes WhatsApp replies to customers who hide their phone number.
 
 #### Kuraka
 
 - Keep WhatsApp contacts known only by a hidden ID across restarts, and find the ones seen before, so replies through numbers connected by QR code reach them after an update.
-
-<details>
-<summary>Older versions</summary>
 
 ### 0.5.3 (2026-12-13)
 
