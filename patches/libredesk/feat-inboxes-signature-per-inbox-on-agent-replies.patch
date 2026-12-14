@@ -1,0 +1,1071 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kuraka <kuraka@localhost>
+Date: Sun, 13 Dec 2026 22:24:29 -0500
+Subject: [PATCH] feat(inboxes): signature per inbox on agent replies
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Kuraka-Severity: required
+Kuraka-Missing-En: Inboxes cannot automatically add their own signature to agent replies.
+Kuraka-Missing-Es: Las bandejas de entrada no pueden agregar su firma a las respuestas de los agentes.
+Kuraka-Adds-En: Inboxes can add a signature to public agent replies, with a preview and an option to skip it for one message.
+Kuraka-Adds-Es: Cada bandeja de entrada puede agregar su firma a las respuestas públicas. El agente puede verla y quitarla para un mensaje.
+---
+ cmd/conversation.go                           |  4 +-
+ cmd/inboxes.go                                | 46 +++++++++++-
+ cmd/media.go                                  |  9 ++-
+ cmd/messages.go                               |  7 +-
+ cmd/messages_test.go                          | 19 +++++
+ .../src/features/conversation/ReplyBox.vue    |  7 ++
+ .../features/conversation/ReplyBoxContent.vue | 29 +++++++-
+ .../src/views/admin/inbox/EditInbox.test.js   | 34 ++++++++-
+ .../main/src/views/admin/inbox/EditInbox.vue  | 49 +++++++++++-
+ i18n/en-US.json                               |  5 ++
+ i18n/es-ES.json                               |  5 ++
+ internal/aiagent/worker.go                    |  2 +-
+ internal/conversation/conversation.go         |  3 +-
+ internal/conversation/message.go              | 37 +++++++++-
+ internal/conversation/signature.go            | 74 +++++++++++++++++++
+ internal/conversation/signature_test.go       | 52 +++++++++++++
+ internal/conversation/whatsapp.go             |  4 +-
+ internal/conversation/whatsapp_test.go        | 46 +++++++-----
+ internal/inbox/inbox.go                       |  4 +-
+ internal/inbox/models/models.go               |  1 +
+ internal/inbox/queries.sql                    | 14 ++--
+ internal/kuraka/migrate.go                    |  3 +-
+ internal/media/models/models.go               |  9 ++-
+ schema.sql                                    |  1 +
+ 24 files changed, 414 insertions(+), 50 deletions(-)
+ create mode 100644 internal/conversation/signature.go
+ create mode 100644 internal/conversation/signature_test.go
+
+diff --git a/cmd/conversation.go b/cmd/conversation.go
+index 8e606c76..3169c58c 100644
+--- a/cmd/conversation.go
++++ b/cmd/conversation.go
+@@ -1022,10 +1022,10 @@ func handleCreateConversation(r *fastglue.Request) error {
+ 			meta[conversation.MetaWhatsAppSkipWindowCheck] = true
+ 			content = app.conversation.RenderStaffTemplate(conversationUUID, auser.ID, req.Content)
+ 		}
+-		_, sendErr = app.conversation.QueueReply(media, req.InboxID, auser.ID, contactID, conversationUUID, content, nil /** to **/, nil /** cc **/, nil /** bcc **/, "" /** sendFrom **/, meta)
++		_, sendErr = app.conversation.QueueReply(media, req.InboxID, auser.ID, contactID, conversationUUID, content, nil /** to **/, nil /** cc **/, nil /** bcc **/, "" /** sendFrom **/, meta, false /** addSignature **/)
+ 	case req.Initiator == umodels.UserTypeAgent:
+ 		content := app.conversation.RenderStaffTemplate(conversationUUID, auser.ID, req.Content)
+-		_, sendErr = app.conversation.QueueReply(media, req.InboxID, auser.ID, contactID, conversationUUID, content, to, req.CC, req.BCC, req.SendFrom, map[string]any{} /** meta **/)
++		_, sendErr = app.conversation.QueueReply(media, req.InboxID, auser.ID, contactID, conversationUUID, content, to, req.CC, req.BCC, req.SendFrom, map[string]any{} /** meta **/, false /** addSignature **/)
+ 	case req.Initiator == umodels.UserTypeContact:
+ 		agentInitiated = false
+ 		_, sendErr = app.conversation.CreateContactMessage(media, contactID, conversationUUID, req.Content, cmodels.ContentTypeHTML, true, req.SourceID, auser.ID)
+diff --git a/cmd/inboxes.go b/cmd/inboxes.go
+index 157b133b..a123f1a6 100644
+--- a/cmd/inboxes.go
++++ b/cmd/inboxes.go
+@@ -21,7 +21,9 @@ import (
+ 	metaChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/meta"
+ 	whatsappChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/whatsapp"
+ 	imodels "github.com/abhinavxd/libredesk/internal/inbox/models"
++	"github.com/abhinavxd/libredesk/internal/stringutil"
+ 	wtmodels "github.com/abhinavxd/libredesk/internal/whatsapp/template/models"
++	"github.com/microcosm-cc/bluemonday"
+ 	"github.com/valyala/fasthttp"
+ 	"github.com/zerodha/fastglue"
+ )
+@@ -31,6 +33,14 @@ const (
+ 	maxLauncherIconScale = 100
+ )
+ 
++var inboxSignatureHTML = func() *bluemonday.Policy {
++	p := bluemonday.UGCPolicy()
++	p.AllowAttrs("width", "height").Matching(regexp.MustCompile(`^[0-9]+$`)).OnElements("img")
++	return p
++}()
++
++var inboxSignatureImage = regexp.MustCompile(`(?i)<img\s[^>]*\bsrc="`)
++
+ var hexColorRegex = regexp.MustCompile(`^#([A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})$`)
+ 
+ // csatTemplateLocks serializes CSAT template reconciliation per inbox. EnsureReserved reads then creates.
+@@ -190,6 +200,10 @@ func handleCreateInbox(r *fastglue.Request) error {
+ 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("errors.parsingRequest"), err.Error(), envelope.InputError)
+ 	}
+ 
++	if err := validateInboxSignature(app, &inbox); err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++
+ 	// Trim whitespace from inbox fields and config.
+ 	if err := trimInboxFields(&inbox); err != nil {
+ 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("errors.parsingRequest"), err.Error(), envelope.InputError)
+@@ -246,6 +260,10 @@ func handleUpdateInbox(r *fastglue.Request) error {
+ 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("errors.parsingRequest"), err.Error(), envelope.InputError)
+ 	}
+ 
++	if err := validateInboxSignature(app, &inbox); err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++
+ 	// Trim whitespace from inbox fields and config.
+ 	if err := trimInboxFields(&inbox); err != nil {
+ 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("errors.parsingRequest"), err.Error(), envelope.InputError)
+@@ -498,7 +516,33 @@ func whatsAppCSATTemplate(app *App, inboxID int) (wtmodels.Template, bool) {
+ 	}, true
+ }
+ 
+-// validateInbox validates the inbox
++func validateInboxSignature(app *App, inb *imodels.Inbox) error {
++	if inb.Signature == nil {
++		return nil
++	}
++
++	signature := strings.TrimSpace(*inb.Signature)
++	switch inb.Channel {
++	case inbox.ChannelEmail:
++		if len(signature) > 16384 {
++			return envelope.NewError(envelope.InputError, app.i18n.T("inbox.signatureEmailTooLong"), nil)
++		}
++		signature = strings.TrimSpace(inboxSignatureHTML.Sanitize(signature))
++		if stringutil.HTML2Text(signature) == "" && !inboxSignatureImage.MatchString(signature) {
++			signature = ""
++		}
++	case inbox.ChannelWhatsApp, inbox.ChannelMessenger, inbox.ChannelInstagram:
++		if utf8.RuneCountInString(signature) > 500 {
++			return envelope.NewError(envelope.InputError, app.i18n.T("inbox.signatureTextTooLong"), nil)
++		}
++	default:
++		signature = ""
++	}
++	inb.Signature = &signature
++	return nil
++}
++
++// validateInbox validates the inbox.
+ func validateInbox(app *App, inbox imodels.Inbox, isUpdate bool) error {
+ 	if inbox.Channel == "email" {
+ 		var cfg imodels.Config
+diff --git a/cmd/media.go b/cmd/media.go
+index a0098994..d1d53681 100644
+--- a/cmd/media.go
++++ b/cmd/media.go
+@@ -88,6 +88,8 @@ func handleMediaUpload(r *fastglue.Request) error {
+ 			obj = "status"
+ 		} else if linkedModel == mmodels.ModelAutomationRules {
+ 			obj = "automations"
++		} else if linkedModel == mmodels.ModelInboxSignatures {
++			obj = "inboxes"
+ 		}
+ 		allowed, err := app.authz.Enforce(agent, obj, "manage")
+ 		if err != nil {
+@@ -126,6 +128,11 @@ func handleMediaUpload(r *fastglue.Request) error {
+ 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("media.fileTypeNotAllowed"), nil, envelope.InputError)
+ 	}
+ 
++	if linkedModel == mmodels.ModelInboxSignatures &&
++		(!image.IsImageByContent(file) || !slices.Contains([]string{"image/png", "image/jpeg", "image/gif", "image/webp"}, mmodels.NormalizeContentType(srcContentType))) {
++		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("media.fileTypeNotAllowed"), nil, envelope.InputError)
++	}
++
+ 	// Delete files on any error.
+ 	var uuid = uuid.New()
+ 	thumbName := image.ThumbPrefix + uuid.String()
+@@ -176,7 +183,7 @@ func handleMediaUpload(r *fastglue.Request) error {
+ 		app.lo.Error("error inserting metadata into database", "error", err)
+ 		return sendErrorEnvelope(r, err)
+ 	}
+-	if linkedModel == mmodels.ModelConversationStatuses || linkedModel == mmodels.ModelAutomationRules {
++	if linkedModel == mmodels.ModelConversationStatuses || linkedModel == mmodels.ModelAutomationRules || linkedModel == mmodels.ModelInboxSignatures {
+ 		media.URL = mediautil.PublicURI + "/" + media.UUID
+ 	}
+ 	return r.SendEnvelope(media)
+diff --git a/cmd/messages.go b/cmd/messages.go
+index 961de7f9..0df244cd 100644
+--- a/cmd/messages.go
++++ b/cmd/messages.go
+@@ -17,6 +17,7 @@ type messageReq struct {
+ 	Attachments []int                  `json:"attachments"`
+ 	Message     string                 `json:"message"`
+ 	Private     bool                   `json:"private"`
++	NoSignature bool                   `json:"no_signature,omitempty"`
+ 	To          []string               `json:"to"`
+ 	CC          []string               `json:"cc"`
+ 	BCC         []string               `json:"bcc"`
+@@ -31,6 +32,10 @@ type messageReq struct {
+ 	WhatsAppTemplateParams map[string]string `json:"whatsapp_template_params,omitempty"`
+ }
+ 
++func (req messageReq) addInboxSignature() bool {
++	return req.SenderType == umodels.UserTypeAgent && !req.Private && !req.NoSignature
++}
++
+ // handleGetMessages returns messages for a conversation.
+ func handleGetMessages(r *fastglue.Request) error {
+ 	var (
+@@ -289,7 +294,7 @@ func handleSendMessage(r *fastglue.Request) error {
+ 	if len(req.WhatsAppTemplateParams) > 0 {
+ 		meta["whatsapp_template_params"] = req.WhatsAppTemplateParams
+ 	}
+-	message, err := app.conversation.QueueReply(media, conv.InboxID, user.ID, conv.ContactID, cuuid, content, req.To, req.CC, req.BCC, req.SendFrom, meta)
++	message, err := app.conversation.QueueReply(media, conv.InboxID, user.ID, conv.ContactID, cuuid, content, req.To, req.CC, req.BCC, req.SendFrom, meta, req.addInboxSignature())
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+diff --git a/cmd/messages_test.go b/cmd/messages_test.go
+index 764446c3..d165c9e8 100644
+--- a/cmd/messages_test.go
++++ b/cmd/messages_test.go
+@@ -318,3 +318,22 @@ func TestResolveAttachmentCIDs(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestPublicAgentReplySignature(t *testing.T) {
++	for _, tc := range []struct {
++		name string
++		req  messageReq
++		want bool
++	}{
++		{"public agent reply", messageReq{SenderType: umodels.UserTypeAgent}, true},
++		{"private note", messageReq{SenderType: umodels.UserTypeAgent, Private: true}, false},
++		{"single message opt-out", messageReq{SenderType: umodels.UserTypeAgent, NoSignature: true}, false},
++		{"contact message", messageReq{SenderType: umodels.UserTypeContact}, false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			if got := tc.req.addInboxSignature(); got != tc.want {
++				t.Errorf("addInboxSignature() = %t, want %t", got, tc.want)
++			}
++		})
++	}
++}
+diff --git a/frontend/apps/main/src/features/conversation/ReplyBox.vue b/frontend/apps/main/src/features/conversation/ReplyBox.vue
+index 705259b4..76268311 100644
+--- a/frontend/apps/main/src/features/conversation/ReplyBox.vue
++++ b/frontend/apps/main/src/features/conversation/ReplyBox.vue
+@@ -97,6 +97,7 @@
+           v-model:showCc="showCc"
+           v-model:showBcc="showBcc"
+           v-model:mentions="mentions"
++          v-model:no-signature="noSignature"
+           @toggleFullscreen="isEditorFullscreen = !isEditorFullscreen"
+           @send="processSend"
+           @sendAndSetStatus="processSendAndSetStatus"
+@@ -165,6 +166,7 @@
+         v-model:showCc="showCc"
+         v-model:showBcc="showBcc"
+         v-model:mentions="mentions"
++        v-model:no-signature="noSignature"
+         @toggleFullscreen="isEditorFullscreen = !isEditorFullscreen"
+         @minimize="toggleMinimize"
+         @send="processSend"
+@@ -359,8 +361,10 @@ const pendingToolApproval = ref(null)
+ const pendingToolConversationUUID = ref('')
+ const deferredStatus = ref(null)
+ const mentions = ref([])
++const noSignature = ref(false)
+ 
+ watch(currentConversationUUID, (uuid) => {
++  noSignature.value = false
+   if (pendingToolApproval.value && pendingToolConversationUUID.value !== uuid) {
+     pendingToolApproval.value = null
+     pendingToolConversationUUID.value = ''
+@@ -574,6 +578,7 @@ const processSend = async (
+   // Add pending message to cache for instant display.
+   if (hasContent) {
+     const savedContent = htmlContent.value
++    const omitSignature = !isPrivate && noSignature.value
+     const author = {
+       id: userStore.userID,
+       first_name: userStore.firstName,
+@@ -636,6 +641,7 @@ const processSend = async (
+         const response = await api.sendMessage(convUUID, {
+           sender_type: UserTypeAgent,
+           private: isPrivate,
++          no_signature: omitSignature || undefined,
+           message: part.content,
+           attachments: part.attachments.map((file) => file.id),
+           mentions: isPrivate ? mentions.value : [],
+@@ -668,6 +674,7 @@ const processSend = async (
+     }
+ 
+     if (!hasMessageSendingErrored) {
++      if (!isPrivate && isConversationStillOpen()) noSignature.value = false
+       notificationStore.markAssignmentAsReadForConversation(convUUID)
+     }
+   }
+diff --git a/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue b/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue
+index 112f4b60..62416555 100644
+--- a/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue
++++ b/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue
+@@ -181,6 +181,27 @@
+       />
+     </div>
+ 
++    <div v-if="messageType === 'reply' && inboxSignature" class="mt-2 space-y-1 text-sm">
++      <div v-if="!noSignature" class="max-h-24 overflow-auto border-t border-border pt-2">
++        <div class="text-muted-foreground">{{ $t('inbox.signature') }}</div>
++        <Letter
++          v-if="conversationStore.current.inbox_channel === 'email'"
++          :html="inboxSignature"
++          class="native-html break-words"
++        />
++        <div v-else class="whitespace-pre-wrap break-words">{{ inboxSignature }}</div>
++      </div>
++      <label class="inline-flex items-center gap-2">
++        <input
++          v-model="noSignature"
++          type="checkbox"
++          :disabled="isSending"
++          class="accent-primary"
++        />
++        {{ $t('inbox.noSignature') }}
++      </label>
++    </div>
++
+     <!-- Macro preview -->
+     <MacroActionsPreview
+       v-if="conversationStore.getMacro(MACRO_CONTEXT.REPLY)?.actions?.length > 0"
+@@ -226,6 +247,7 @@ const RECIPIENT_TOGGLE_CLASS = 'shrink-0 px-2 text-muted-foreground'
+ 
+ import { ref, computed, nextTick, watch, useId } from 'vue'
+ import { useDebounceFn } from '@vueuse/core'
++import { Letter } from 'vue-letter'
+ import { EMITTER_EVENTS } from '@main/constants/emitterEvents.js'
+ import { MACRO_CONTEXT } from '@main/constants/conversation'
+ import { Maximize2, Minimize2, Minus, X } from 'lucide-vue-next'
+@@ -266,6 +288,7 @@ const emailErrors = defineModel('emailErrors', { default: () => [] })
+ const htmlContent = defineModel('htmlContent', { default: '' })
+ const textContent = defineModel('textContent', { default: '' })
+ const mentions = defineModel('mentions', { default: () => [] })
++const noSignature = defineModel('noSignature', { default: false })
+ const macroStore = useMacroStore()
+ 
+ // Get suggestions for the mention dropdown
+@@ -380,9 +403,11 @@ const isWhatsAppReply = computed(
+     messageType.value !== 'private_note'
+ )
+ const inboxStore = useInboxStore()
+-const isWhatsAppQR = computed(() =>
+-  isWhatsAppQRInbox(inboxStore.inboxes.find((i) => i.id === conversationStore.current?.inbox_id))
++const currentInbox = computed(() =>
++  inboxStore.inboxes.find((i) => i.id === conversationStore.current?.inbox_id)
+ )
++const isWhatsAppQR = computed(() => isWhatsAppQRInbox(currentInbox.value))
++const inboxSignature = computed(() => currentInbox.value?.signature)
+ const isCramped = useIsComposerCramped()
+ const emitter = useEmitter()
+ const { t } = useI18n()
+diff --git a/frontend/apps/main/src/views/admin/inbox/EditInbox.test.js b/frontend/apps/main/src/views/admin/inbox/EditInbox.test.js
+index 56ae5188..691fe7a4 100644
+--- a/frontend/apps/main/src/views/admin/inbox/EditInbox.test.js
++++ b/frontend/apps/main/src/views/admin/inbox/EditInbox.test.js
+@@ -20,6 +20,19 @@ vi.mock('@/api', () => ({
+ vi.mock('@/stores/inbox', () => ({ useInboxStore: () => ({ fetchInboxes }) }))
+ vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key) => key }) }))
+ vi.mock('@/composables/useEmitter', () => ({ useEmitter: () => ({ emit: vi.fn() }) }))
++vi.mock('@main/components/editor/ArticleEditor.vue', () => ({
++  default: {
++    props: ['htmlContent'],
++    emits: ['update:htmlContent'],
++    setup(props, { emit }) {
++      return () =>
++        h('textarea', {
++          value: props.htmlContent,
++          onInput: (event) => emit('update:htmlContent', event.target.value)
++        })
++    }
++  }
++}))
+ vi.mock('@/features/admin/inbox/EmailInboxForm.vue', () => ({
+   default: {
+     props: ['initialValues', 'submitForm', 'verifyAlias', 'aliasVerificationState', 'isLoading'],
+@@ -39,6 +52,7 @@ vi.mock('@/components/button/CopyButton.vue', () => ({ default: { render: () =>
+ import EditInbox from './EditInbox.vue'
+ 
+ let app
++let root
+ const alias = (email, verification_status) => ({ email, verification_status })
+ const response = (aliases) => ({
+   data: {
+@@ -58,7 +72,8 @@ const mount = async (aliases) => {
+   getInbox.mockResolvedValue(response(aliases))
+   app = createApp(EditInbox, { id: '1' })
+   app.config.globalProperties.$t = (key) => key
+-  app.mount(document.createElement('div'))
++  root = document.createElement('div')
++  app.mount(root)
+   await settle()
+ }
+ afterEach(() => {
+@@ -226,3 +241,20 @@ it('removes a previously verified sender when reverification fails', async () =>
+   )
+   expect(fetchInboxes).toHaveBeenCalledWith(true)
+ })
++
++it('saves the edited email signature with the inbox', async () => {
++  await mount([])
++  const saved = response([])
++  saved.data.data.signature = '<p>Support</p>'
++  updateInbox.mockResolvedValue(saved)
++
++  const editor = root.querySelector('textarea')
++  editor.value = saved.data.data.signature
++  editor.dispatchEvent(new Event('input'))
++  await form.props.submitForm({ imap: {}, smtp: {} })
++
++  expect(updateInbox).toHaveBeenCalledWith(
++    1,
++    expect.objectContaining({ signature: '<p>Support</p>' })
++  )
++})
+diff --git a/frontend/apps/main/src/views/admin/inbox/EditInbox.vue b/frontend/apps/main/src/views/admin/inbox/EditInbox.vue
+index 2f704e14..cfe2b6fd 100644
+--- a/frontend/apps/main/src/views/admin/inbox/EditInbox.vue
++++ b/frontend/apps/main/src/views/admin/inbox/EditInbox.vue
+@@ -16,6 +16,34 @@
+   </AdminToolbar>
+   <LoadingOverlay :loading="formLoading" reserve-height>
+     <div v-if="!formLoading">
++      <div v-if="supportsSignature" class="mb-6 space-y-2">
++        <label
++          id="inbox-signature-label"
++          :for="inbox.channel === 'email' ? undefined : 'inbox-signature'"
++          class="text-sm font-medium"
++        >
++          {{ $t('inbox.signature') }}
++        </label>
++        <ArticleEditor
++          v-if="inbox.channel === 'email'"
++          v-model:htmlContent="signature"
++          class="min-h-32 rounded-md border border-input p-2"
++          role="group"
++          aria-labelledby="inbox-signature-label"
++          :auto-focus="false"
++          :disabled="isLoading"
++          enable-inline-images
++          linked-model="inbox_signatures"
++        />
++        <Textarea
++          v-else
++          id="inbox-signature"
++          v-model="signature"
++          :maxlength="500"
++          :disabled="isLoading"
++          rows="3"
++        />
++      </div>
+       <EmailInboxForm
+         :initialValues="inbox"
+         :submitForm="submitForm"
+@@ -49,8 +77,11 @@
+ </template>
+ 
+ <script setup>
+-import { onMounted, onUnmounted, ref } from 'vue'
++import { computed, onMounted, onUnmounted, ref } from 'vue'
+ import api from '@/api'
++import ArticleEditor from '@main/components/editor/ArticleEditor.vue'
++import { hasPendingInlineUpload } from '@main/composables/useInlineImageUpload'
++import { Textarea } from '@shared-ui/components/ui/textarea'
+ import EmailInboxForm from '@/features/admin/inbox/EmailInboxForm.vue'
+ import LivechatInboxForm from '@/features/admin/inbox/LivechatInboxForm.vue'
+ import WhatsAppInboxForm from '@/features/admin/inbox/WhatsAppInboxForm.vue'
+@@ -72,6 +103,10 @@ const { t } = useI18n()
+ const formLoading = ref(false)
+ const isLoading = ref(false)
+ const inbox = ref({})
++const signature = ref('')
++const supportsSignature = computed(() =>
++  ['email', 'whatsapp', 'messenger', 'instagram'].includes(inbox.value.channel)
++)
+ const aliasVerificationState = ref({})
+ let verificationPollTimer = null
+ let isUnmounted = false
+@@ -82,6 +117,14 @@ const breadcrumbLinks = [
+ ]
+ 
+ const submitForm = (values) => {
++  if (inbox.value.channel === 'email' && hasPendingInlineUpload(signature.value)) {
++    emitter.emit(EMITTER_EVENTS.SHOW_TOAST, {
++      variant: 'destructive',
++      description: t('inbox.signatureUploading')
++    })
++    return
++  }
++
+   let payload
+ 
+   if (inbox.value.channel === 'email') {
+@@ -165,6 +208,9 @@ const submitForm = (values) => {
+     }
+   }
+ 
++  if (supportsSignature.value && signature.value !== (inbox.value.signature ?? '')) {
++    payload.signature = signature.value
++  }
+   return updateInbox(payload)
+ }
+ const updateInbox = async (payload) => {
+@@ -264,6 +310,7 @@ const setInboxData = (inboxData) => {
+   inboxData.reply_to = inboxData?.config?.reply_to || ''
+   inboxData.aliases = inboxData?.aliases || []
+   inbox.value = inboxData
++  signature.value = inboxData.signature ?? ''
+   setAliasVerificationState(inboxData.aliases)
+   if (hasPendingAlias()) {
+     startVerificationPolling()
+diff --git a/i18n/en-US.json b/i18n/en-US.json
+index 3d0e544e..bb0bdbfe 100644
+--- a/i18n/en-US.json
++++ b/i18n/en-US.json
+@@ -1593,6 +1593,11 @@
+   "importer.startingImport": "Starting import of {count} {type}",
+   "importer.tagExists": "Row {row}: Error - tag already exists: \"{name}\"",
+   "inbox.edit": "Edit inbox",
++  "inbox.signature": "Signature",
++  "inbox.noSignature": "No signature",
++  "inbox.signatureEmailTooLong": "The email signature is too long.",
++  "inbox.signatureTextTooLong": "Use 500 characters or fewer.",
++  "inbox.signatureUploading": "Wait for the signature image to finish uploading.",
+   "inbox.emptyIMAP": "Empty IMAP config",
+   "inbox.emptySMTP": "Empty SMTP config",
+   "inbox.newInbox": "New inbox",
+diff --git a/i18n/es-ES.json b/i18n/es-ES.json
+index 931e675a..37dd0b47 100644
+--- a/i18n/es-ES.json
++++ b/i18n/es-ES.json
+@@ -836,6 +836,11 @@
+   "importer.startingImport": "Iniciando importación de {count} {type}",
+   "importer.tagExists": "Fila {row}: Error: la etiqueta ya existe: «{name}»",
+   "inbox.edit": "Editar bandeja de entrada",
++  "inbox.signature": "Firma",
++  "inbox.noSignature": "Sin firma",
++  "inbox.signatureEmailTooLong": "La firma del correo es demasiado larga.",
++  "inbox.signatureTextTooLong": "Usa hasta 500 caracteres.",
++  "inbox.signatureUploading": "Espera a que termine de subirse la imagen de la firma.",
+   "inbox.emptyIMAP": "Configuración IMAP vacía",
+   "inbox.emptySMTP": "Configuración SMTP vacía",
+   "inbox.newInbox": "Nueva bandeja de entrada",
+diff --git a/internal/aiagent/worker.go b/internal/aiagent/worker.go
+index 77c674db..9e685281 100644
+--- a/internal/aiagent/worker.go
++++ b/internal/aiagent/worker.go
+@@ -458,7 +458,7 @@ func (m *Manager) postReply(conv cmodels.Conversation, assistant models.Assistan
+ 	meta["ai_assistant_id"] = assistant.ID
+ 	articleIDs, _ := meta["ai_article_ids"].([]int)
+ 	content := articleCitationHTML(text, articleIDs)
+-	if _, err := m.convo.QueueReply(nil, conv.InboxID, assistant.UserID, conv.ContactID, conv.UUID, content, to, nil, nil, "" /** sendFrom **/, meta); err != nil {
++	if _, err := m.convo.QueueReply(nil, conv.InboxID, assistant.UserID, conv.ContactID, conv.UUID, content, to, nil, nil, "" /** sendFrom **/, meta, false /** addSignature **/); err != nil {
+ 		m.lo.Error("error sending assistant reply", "conversation_uuid", conv.UUID, "error", err)
+ 		return err
+ 	}
+diff --git a/internal/conversation/conversation.go b/internal/conversation/conversation.go
+index 4482c7f5..7dc1adad 100644
+--- a/internal/conversation/conversation.go
++++ b/internal/conversation/conversation.go
+@@ -1801,6 +1801,7 @@ func (m *Manager) ApplyAction(action amodels.RuleAction, conv models.Conversatio
+ 			nil,
+ 			"", /** sendFrom **/
+ 			map[string]any{"is_automated": true},
++			false, /** addSignature **/
+ 		)
+ 		if err != nil {
+ 			return fmt.Errorf("sending reply: %w", err)
+@@ -2099,7 +2100,7 @@ func (m *Manager) SendCSATReply(actorUserID int, conversation models.Conversatio
+ 		message = m.i18n.T("globals.messages.pleaseRateConversation")
+ 	}
+ 
+-	if _, err := m.QueueReply(nil /**media**/, conversation.InboxID, actorUserID, conversation.ContactID, conversation.UUID, message, to, nil, nil, "" /** sendFrom **/, meta); err != nil {
++	if _, err := m.QueueReply(nil /**media**/, conversation.InboxID, actorUserID, conversation.ContactID, conversation.UUID, message, to, nil, nil, "" /** sendFrom **/, meta, false /** addSignature **/); err != nil {
+ 		m.lo.Error("error sending CSAT reply", "conversation_uuid", conversation.UUID, "error", err)
+ 		return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+ 	}
+diff --git a/internal/conversation/message.go b/internal/conversation/message.go
+index 1a02e136..4e2d53f1 100644
+--- a/internal/conversation/message.go
++++ b/internal/conversation/message.go
+@@ -204,6 +204,14 @@ func (m *Manager) sendOutgoingMessage(message models.Message) {
+ 	outbound := message.ToOutbound()
+ 
+ 	if inb.Channel() == inbox.ChannelEmail {
++		// Inbox logos are public assets, so email clients need an absolute URL.
++		if strings.Contains(outbound.Content, `src="/uploads/`) {
++			root, err := m.settingsStore.GetAppRootURL()
++			if handleError(err, "error resolving email image URLs") {
++				return
++			}
++			outbound.Content = strings.ReplaceAll(outbound.Content, `src="/uploads/`, `src="`+strings.TrimRight(root, "/")+`/uploads/`)
++		}
+ 		inboxRecord, err := m.inboxStore.GetDBRecord(message.InboxID)
+ 		if handleError(err, "error fetching inbox sender addresses") {
+ 			return
+@@ -632,7 +640,7 @@ func (m *Manager) CreateContactMessage(media []mmodels.Media, contactID int, con
+ }
+ 
+ // QueueReply queues a reply message in a conversation.
+-func (m *Manager) QueueReply(media []mmodels.Media, inboxID, senderID, contactID int, conversationUUID, content string, to, cc, bcc []string, sendFrom string, metaMap map[string]interface{}) (models.Message, error) {
++func (m *Manager) QueueReply(media []mmodels.Media, inboxID, senderID, contactID int, conversationUUID, content string, to, cc, bcc []string, sendFrom string, metaMap map[string]interface{}, addSignature bool) (models.Message, error) {
+ 	var (
+ 		message = models.Message{}
+ 	)
+@@ -648,6 +656,10 @@ func (m *Manager) QueueReply(media []mmodels.Media, inboxID, senderID, contactID
+ 	}
+ 
+ 	isWhatsAppTemplate := inboxRecord.Channel == inbox.ChannelWhatsApp && extractInt(metaMap, "whatsapp_template_id") > 0
++	var signature string
++	if addSignature && !isWhatsAppTemplate && inboxRecord.Signature != nil {
++		signature = *inboxRecord.Signature
++	}
+ 
+ 	var (
+ 		sourceID    string
+@@ -682,6 +694,7 @@ func (m *Manager) QueueReply(media []mmodels.Media, inboxID, senderID, contactID
+ 			return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+ 		}
+ 	case inbox.ChannelMessenger, inbox.ChannelInstagram:
++		content += inboxSignatureSuffix(content, signature, inboxRecord.Channel)
+ 		if err := m.prepareMetaOutbound(inboxRecord, conversationUUID, len(media) > 0, metaMap); err != nil {
+ 			return models.Message{}, err
+ 		}
+@@ -696,6 +709,9 @@ func (m *Manager) QueueReply(media []mmodels.Media, inboxID, senderID, contactID
+ 				return models.Message{}, envelope.NewError(envelope.InputError, reason, nil)
+ 			}
+ 		}
++		if len(media) > 0 || strings.TrimSpace(content) != "" {
++			content += inboxSignatureSuffix(content, signature, inboxRecord.Channel)
++		}
+ 		rendered, err := m.prepareWhatsAppOutbound(inboxRecord, conversationUUID, content, len(media) > 0, metaMap)
+ 		if err != nil {
+ 			return models.Message{}, err
+@@ -730,7 +746,11 @@ func (m *Manager) QueueReply(media []mmodels.Media, inboxID, senderID, contactID
+ 		MessageReceiverID: contactID,
+ 		Meta:              metaJSON,
+ 	}
+-	if err := m.InsertMessage(&message); err != nil {
++	// Email signatures are added after rewriting message-owned inline images to CIDs.
++	if inboxRecord.Channel != inbox.ChannelEmail {
++		signature = ""
++	}
++	if err := m.insertMessage(&message, signature); err != nil {
+ 		return models.Message{}, err
+ 	}
+ 	return message, nil
+@@ -738,6 +758,10 @@ func (m *Manager) QueueReply(media []mmodels.Media, inboxID, senderID, contactID
+ 
+ // InsertMessage inserts a message and attaches the media to the message.
+ func (m *Manager) InsertMessage(message *models.Message) error {
++	return m.insertMessage(message, "")
++}
++
++func (m *Manager) insertMessage(message *models.Message, signature string) error {
+ 	tx, err := m.db.Beginx()
+ 	if err != nil {
+ 		m.lo.Error("error beginning message insert transaction", "error", err)
+@@ -745,7 +769,7 @@ func (m *Manager) InsertMessage(message *models.Message) error {
+ 	}
+ 	defer tx.Rollback()
+ 
+-	inlineUUIDs, err := m.InsertMessageTx(tx, message)
++	inlineUUIDs, err := m.insertMessageTx(tx, message, signature)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -761,6 +785,10 @@ func (m *Manager) InsertMessage(message *models.Message) error {
+ 
+ // InsertMessageTx inserts a message inside the caller's transaction; the caller must run AfterMessageInsert once it commits.
+ func (m *Manager) InsertMessageTx(tx *sqlx.Tx, message *models.Message) ([]string, error) {
++	return m.insertMessageTx(tx, message, "")
++}
++
++func (m *Manager) insertMessageTx(tx *sqlx.Tx, message *models.Message, signature string) ([]string, error) {
+ 	if message.Private {
+ 		message.Status = models.MessageStatusSent
+ 	}
+@@ -776,7 +804,8 @@ func (m *Manager) InsertMessageTx(tx *sqlx.Tx, message *models.Message) ([]strin
+ 	inlineUUIDs := extractInlineImageUUIDs(message.Content)
+ 
+ 	// Rewrite inline image URLs to cid:ldsk-<uuid>. The read API resolves them back to signed URLs.
+-	message.Content = rewriteInlineImagesToCID(message.Content)
++	suffix := inboxSignatureSuffix(message.Content, signature, inbox.ChannelEmail)
++	message.Content = rewriteInlineImagesToCID(message.Content) + suffix
+ 
+ 	// Convert content to plain text for search.
+ 	if message.ContentType == models.ContentTypeText {
+diff --git a/internal/conversation/signature.go b/internal/conversation/signature.go
+new file mode 100644
+index 00000000..01c50d93
+--- /dev/null
++++ b/internal/conversation/signature.go
+@@ -0,0 +1,74 @@
++package conversation
++
++import (
++	stdhtml "html"
++	"strings"
++
++	"github.com/abhinavxd/libredesk/internal/inbox"
++	"golang.org/x/net/html"
++	"golang.org/x/net/html/atom"
++)
++
++// inboxSignatureSuffix returns the HTML to add before the channel formats the reply.
++func inboxSignatureSuffix(content, signature, channel string) string {
++	signature = strings.TrimSpace(signature)
++	if signature == "" {
++		return ""
++	}
++
++	text := signature
++	switch channel {
++	case inbox.ChannelEmail:
++		text = signatureHTMLText(signature)
++		if text == "" && (!imgSrcPattern.MatchString(signature) || strings.HasSuffix(strings.TrimSpace(content), signature)) {
++			return ""
++		}
++	case inbox.ChannelWhatsApp, inbox.ChannelMessenger, inbox.ChannelInstagram:
++		signature = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(signature)
++		signature = strings.ReplaceAll(stdhtml.EscapeString(signature), "\n", "<br>")
++	default:
++		return ""
++	}
++
++	normalized := strings.Join(strings.Fields(text), " ")
++	if normalized != "" {
++		body := strings.Join(strings.Fields(signatureHTMLText(content)), " ")
++		if strings.HasSuffix(" "+body, " "+normalized) {
++			return ""
++		}
++	}
++	if strings.TrimSpace(content) == "" {
++		return signature
++	}
++	return "<br><br>" + signature
++}
++
++// signatureHTMLText keeps text and block boundaries without introducing punctuation from markup.
++func signatureHTMLText(content string) string {
++	doc, err := html.Parse(strings.NewReader(content))
++	if err != nil {
++		return ""
++	}
++
++	var text strings.Builder
++	var visit func(*html.Node)
++	visit = func(n *html.Node) {
++		if n.Type == html.TextNode {
++			text.WriteString(n.Data)
++			return
++		}
++		switch n.DataAtom {
++		case atom.Head, atom.Script, atom.Style, atom.Template:
++			return
++		case atom.Br, atom.Div, atom.P, atom.Blockquote, atom.Pre, atom.Li, atom.Td, atom.Th,
++			atom.H1, atom.H2, atom.H3, atom.H4, atom.H5, atom.H6:
++			text.WriteByte(' ')
++			defer text.WriteByte(' ')
++		}
++		for child := n.FirstChild; child != nil; child = child.NextSibling {
++			visit(child)
++		}
++	}
++	visit(doc)
++	return strings.TrimSpace(text.String())
++}
+diff --git a/internal/conversation/signature_test.go b/internal/conversation/signature_test.go
+new file mode 100644
+index 00000000..13073fd5
+--- /dev/null
++++ b/internal/conversation/signature_test.go
+@@ -0,0 +1,52 @@
++package conversation
++
++import (
++	"testing"
++
++	"github.com/abhinavxd/libredesk/internal/conversation/models"
++	"github.com/abhinavxd/libredesk/internal/inbox"
++	metaChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/meta"
++	"github.com/abhinavxd/libredesk/internal/stringutil"
++)
++
++func TestInboxSignatureSuffix(t *testing.T) {
++	const logo = `<img src="/uploads/b8ef4a32-5237-42f3-84f1-cdb0318facb3" alt="">`
++	for _, tc := range []struct {
++		name, channel, content, signature, want string
++	}{
++		{"email HTML and uploaded logo", inbox.ChannelEmail, "<p>Hello</p>", "<strong>Support</strong>" + logo, "<br><br><strong>Support</strong>" + logo},
++		{"email image only", inbox.ChannelEmail, "Hello", logo, "<br><br>" + logo},
++		{"duplicate image only", inbox.ChannelEmail, "Hello<br><br>" + logo, logo, ""},
++		{"no visible email signature", inbox.ChannelEmail, "Hello", "<p><br></p>", ""},
++		{"empty", inbox.ChannelWhatsApp, "Hello", "  ", ""},
++		{"unsupported channel", inbox.ChannelLiveChat, "Hello", "Support", ""},
++		{"duplicate HTML and whitespace", inbox.ChannelEmail, "<p>Hello</p><p> Your &nbsp; <b>team</b></p>", "<p>Your<br>team</p>", ""},
++		{"duplicate across inline formatting", inbox.ChannelEmail, "<p>Hello</p><h3>Sup<strong>port</strong></h3>", "<p>Support</p>", ""},
++		{"duplicate plain text", inbox.ChannelWhatsApp, "<p>Hello</p><p>Your &amp; my team</p>", "Your & my team", ""},
++		{"different word", inbox.ChannelMessenger, "Hello from the dreamteam", "team", "<br><br>team"},
++		{"attachment-only reply", inbox.ChannelInstagram, "", "Support", "Support"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			if got := inboxSignatureSuffix(tc.content, tc.signature, tc.channel); got != tc.want {
++				t.Errorf("inboxSignatureSuffix() = %q, want %q", got, tc.want)
++			}
++		})
++	}
++}
++
++func TestInboxSignatureChannelText(t *testing.T) {
++	for _, channel := range []string{inbox.ChannelWhatsApp, inbox.ChannelMessenger, inbox.ChannelInstagram} {
++		t.Run(channel, func(t *testing.T) {
++			const body = "<p>Hello</p>"
++			content := body + inboxSignatureSuffix(body, "A & B\r\nSupport <3", channel)
++			want := "Hello\n\nA & B\nSupport <3"
++			got := metaChannel.TextBody(models.OutboundMessage{Content: content, ContentType: models.ContentTypeHTML})
++			if channel == inbox.ChannelWhatsApp {
++				got = stringutil.HTML2WhatsApp(content)
++			}
++			if got != want {
++				t.Errorf("channel text = %q, want %q", got, want)
++			}
++		})
++	}
++}
+diff --git a/internal/conversation/whatsapp.go b/internal/conversation/whatsapp.go
+index 8b56f3ff..5c6394d4 100644
+--- a/internal/conversation/whatsapp.go
++++ b/internal/conversation/whatsapp.go
+@@ -167,7 +167,7 @@ func (m *Manager) sendWhatsAppCSAT(actorUserID int, conversation models.Conversa
+ 		if err == nil {
+ 			meta["whatsapp_template_id"] = t.ID
+ 			meta["whatsapp_template_params"] = map[string]string{"button_url_0": csatUUID}
+-			if _, err := m.QueueReply(nil, conversation.InboxID, actorUserID, conversation.ContactID, conversation.UUID, "", nil, nil, nil, "" /** sendFrom **/, meta); err != nil {
++			if _, err := m.QueueReply(nil, conversation.InboxID, actorUserID, conversation.ContactID, conversation.UUID, "", nil, nil, nil, "" /** sendFrom **/, meta, false /** addSignature **/); err != nil {
+ 				m.lo.Error("error sending whatsapp CSAT template", "conversation_uuid", conversation.UUID, "error", err)
+ 				return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+ 			}
+@@ -182,7 +182,7 @@ func (m *Manager) sendWhatsAppCSAT(actorUserID int, conversation models.Conversa
+ 				content = tmpl.BodyContent + "\n" + csatURL
+ 			}
+ 		}
+-		if _, err := m.QueueReply(nil, conversation.InboxID, actorUserID, conversation.ContactID, conversation.UUID, content, nil, nil, nil, "" /** sendFrom **/, meta); err != nil {
++		if _, err := m.QueueReply(nil, conversation.InboxID, actorUserID, conversation.ContactID, conversation.UUID, content, nil, nil, nil, "" /** sendFrom **/, meta, false /** addSignature **/); err != nil {
+ 			m.lo.Error("error sending whatsapp CSAT link", "conversation_uuid", conversation.UUID, "error", err)
+ 			return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+ 		}
+diff --git a/internal/conversation/whatsapp_test.go b/internal/conversation/whatsapp_test.go
+index 6255893a..8448a489 100644
+--- a/internal/conversation/whatsapp_test.go
++++ b/internal/conversation/whatsapp_test.go
+@@ -73,8 +73,8 @@ func TestQueueWhatsAppReplyVariables(t *testing.T) {
+ 		VALUES ('agent', 'agent@example.com', 'Agent', '') RETURNING id`); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	if err := db.Get(&inboxID, `INSERT INTO inboxes (channel, name, "from")
+-		VALUES ('whatsapp', 'Reply variables', '') RETURNING id`); err != nil {
++	if err := db.Get(&inboxID, `INSERT INTO inboxes (channel, name, "from", signature)
++		VALUES ('whatsapp', 'Reply variables', '', 'Support') RETURNING id`); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	if _, err := users.LinkChannelIdentity(contactID, "whatsapp", "15550000100"); err != nil {
+@@ -92,19 +92,22 @@ func TestQueueWhatsAppReplyVariables(t *testing.T) {
+ 	}}
+ 
+ 	for _, tc := range []struct {
+-		name    string
+-		content string
+-		meta    map[string]any
+-		want    string
++		name         string
++		content      string
++		meta         map[string]any
++		addSignature bool
++		want         string
+ 	}{
+-		{"contact and reference", "Hi {{ .Contact.FirstName }}, reference {{ .Conversation.ReferenceNumber }}", map[string]any{}, "Hi Customer, reference " + conv.ReferenceNumber},
+-		{"automated reply", "{{ .Recipient.FullName }}: {{ .Conversation.Subject }}", map[string]any{"is_automated": true}, "Customer A: Support request"},
+-		{"repeated variables", "{{ .Contact.FirstName }} {{ .Contact.FirstName }}", map[string]any{}, "Customer Customer"},
+-		{"zero template id", "{{ .Contact.FirstName }}", map[string]any{"whatsapp_template_id": 0}, "Customer"},
+-		{"negative template id", "{{ .Contact.FirstName }}", map[string]any{"whatsapp_template_id": -1}, "Customer"},
+-		{"decoded template id", "ignored", map[string]any{"whatsapp_template_id": float64(7), "whatsapp_template_params": map[string]string{"body:1": "{{ .Contact.FirstName }}"}}, "Hello {{ .Contact.FirstName }}"},
+-		{"plain text", "Hello", map[string]any{}, "Hello"},
+-		{"rendered text at limit", strings.Repeat("x", whatsAppMaxTextLength-len("Customer")) + "{{ .Contact.FirstName }}", map[string]any{}, strings.Repeat("x", whatsAppMaxTextLength-len("Customer")) + "Customer"},
++		{"contact and reference", "Hi {{ .Contact.FirstName }}, reference {{ .Conversation.ReferenceNumber }}", map[string]any{}, false, "Hi Customer, reference " + conv.ReferenceNumber},
++		{"automated reply", "{{ .Recipient.FullName }}: {{ .Conversation.Subject }}", map[string]any{"is_automated": true}, false, "Customer A: Support request"},
++		{"repeated variables", "{{ .Contact.FirstName }} {{ .Contact.FirstName }}", map[string]any{}, false, "Customer Customer"},
++		{"zero template id", "{{ .Contact.FirstName }}", map[string]any{"whatsapp_template_id": 0}, false, "Customer"},
++		{"negative template id", "{{ .Contact.FirstName }}", map[string]any{"whatsapp_template_id": -1}, false, "Customer"},
++		{"decoded template id", "ignored", map[string]any{"whatsapp_template_id": float64(7), "whatsapp_template_params": map[string]string{"body:1": "{{ .Contact.FirstName }}"}}, true, "Hello {{ .Contact.FirstName }}"},
++		{"plain text", "Hello", map[string]any{}, false, "Hello"},
++		{"rendered text at limit", strings.Repeat("x", whatsAppMaxTextLength-len("Customer")) + "{{ .Contact.FirstName }}", map[string]any{}, false, strings.Repeat("x", whatsAppMaxTextLength-len("Customer")) + "Customer"},
++		{"public agent reply includes signature", "Hello", map[string]any{}, true, "Hello"},
++		{"CSAT reply excludes signature", "Rate our reply", map[string]any{"is_csat": true, "is_automated": true}, false, "Rate our reply"},
+ 	} {
+ 		t.Run(tc.name, func(t *testing.T) {
+ 			content := tc.content
+@@ -117,12 +120,17 @@ func TestQueueWhatsAppReplyVariables(t *testing.T) {
+ 				nil, /** cc **/
+ 				nil, /** bcc **/
+ 				"",  /** sendFrom **/
+-				tc.meta)
++				tc.meta, tc.addSignature)
+ 			if err != nil {
+ 				t.Fatal(err)
+ 			}
+-			if message.Content != tc.want || message.TextContent != tc.want {
+-				t.Fatalf("queued content = %q, text = %q, want %q", message.Content, message.TextContent, tc.want)
++			wantContent, wantText := tc.want, tc.want
++			if tc.addSignature && extractInt(tc.meta, "whatsapp_template_id") <= 0 {
++				wantContent += "<br><br>Support"
++				wantText += "\n\nSupport"
++			}
++			if message.Content != wantContent || message.TextContent != wantText {
++				t.Fatalf("queued content = %q, text = %q, want %q and %q", message.Content, message.TextContent, wantContent, wantText)
+ 			}
+ 			if tc.name == "decoded template id" {
+ 				var meta struct {
+@@ -146,7 +154,7 @@ func TestQueueWhatsAppReplyVariables(t *testing.T) {
+ 			nil, /** cc **/
+ 			nil, /** bcc **/
+ 			"",  /** sendFrom **/
+-			map[string]any{})
++			map[string]any{}, false)
+ 		if err != nil {
+ 			t.Fatal(err)
+ 		}
+@@ -167,7 +175,7 @@ func TestQueueWhatsAppReplyVariables(t *testing.T) {
+ 			nil, /** cc **/
+ 			nil, /** bcc **/
+ 			"",  /** sendFrom **/
+-			map[string]any{}); err == nil || !strings.Contains(err.Error(), "4096") {
++			map[string]any{}, false); err == nil || !strings.Contains(err.Error(), "4096") {
+ 			t.Fatalf("expected rendered content to exceed the limit, got %v", err)
+ 		}
+ 	})
+diff --git a/internal/inbox/inbox.go b/internal/inbox/inbox.go
+index 8db3cd90..f4deea06 100644
+--- a/internal/inbox/inbox.go
++++ b/internal/inbox/inbox.go
+@@ -307,7 +307,7 @@ func (m *Manager) Create(inbox imodels.Inbox) (imodels.Inbox, error) {
+ 	defer func() { _ = tx.Rollback() }()
+ 
+ 	var createdInbox imodels.Inbox
+-	if err := tx.Stmtx(m.queries.InsertInbox).Get(&createdInbox, inbox.Channel, encryptedConfig, inbox.Name, inbox.From, inbox.Enabled, inbox.CSATEnabled, inbox.PromptTagsOnReply, inbox.ReopenWindowHours, inbox.Secret, inbox.LinkedEmailInboxID, inbox.FromNameTemplate); err != nil {
++	if err := tx.Stmtx(m.queries.InsertInbox).Get(&createdInbox, inbox.Channel, encryptedConfig, inbox.Name, inbox.From, inbox.Enabled, inbox.CSATEnabled, inbox.PromptTagsOnReply, inbox.ReopenWindowHours, inbox.Secret, inbox.LinkedEmailInboxID, inbox.FromNameTemplate, inbox.Signature); err != nil {
+ 		return imodels.Inbox{}, m.persistenceError("creating inbox", err)
+ 	}
+ 	if inbox.Channel == ChannelEmail {
+@@ -517,7 +517,7 @@ func (m *Manager) Update(id int, inbox imodels.Inbox) (imodels.Inbox, error) {
+ 	}
+ 
+ 	var updatedInbox imodels.Inbox
+-	if err := tx.Stmtx(m.queries.Update).Get(&updatedInbox, id, inbox.Channel, encryptedConfig, inbox.Name, inbox.From, inbox.CSATEnabled, inbox.PromptTagsOnReply, inbox.ReopenWindowHours, inbox.Enabled, inbox.Secret, inbox.LinkedEmailInboxID, inbox.FromNameTemplate); err != nil {
++	if err := tx.Stmtx(m.queries.Update).Get(&updatedInbox, id, inbox.Channel, encryptedConfig, inbox.Name, inbox.From, inbox.CSATEnabled, inbox.PromptTagsOnReply, inbox.ReopenWindowHours, inbox.Enabled, inbox.Secret, inbox.LinkedEmailInboxID, inbox.FromNameTemplate, inbox.Signature); err != nil {
+ 		m.lo.Error("error updating inbox", "error", err)
+ 		return imodels.Inbox{}, m.persistenceError("updating inbox", err)
+ 	}
+diff --git a/internal/inbox/models/models.go b/internal/inbox/models/models.go
+index cc266194..4a1e7d07 100644
+--- a/internal/inbox/models/models.go
++++ b/internal/inbox/models/models.go
+@@ -44,6 +44,7 @@ type Inbox struct {
+ 	FromNameTemplate   string          `db:"from_name_template" json:"from_name_template"`
+ 	// Kuraka: the client domain the inbox belongs to; the inbox switcher groups by it.
+ 	ClientDomain       string          `db:"client_domain" json:"client_domain"`
++	Signature          *string         `db:"signature" json:"signature,omitempty"`
+ 	Config             json.RawMessage `db:"config" json:"config"`
+ 	Secret             null.String     `db:"secret" json:"secret"`
+ 	LinkedEmailInboxID null.Int        `db:"linked_email_inbox_id" json:"linked_email_inbox_id"`
+diff --git a/internal/inbox/queries.sql b/internal/inbox/queries.sql
+index 1b538527..14800798 100644
+--- a/internal/inbox/queries.sql
++++ b/internal/inbox/queries.sql
+@@ -1,32 +1,32 @@
+ -- name: get-active-inboxes
+-SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, client_domain, linked_email_inbox_id,
++SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, client_domain, signature, linked_email_inbox_id,
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('email', email, 'verification_status', verification_status, 'verified_at', verified_at) ORDER BY position, id) FROM inbox_email_addresses WHERE inbox_id = inboxes.id AND kind = 'alias'), '[]'::jsonb) AS aliases
+ FROM inboxes where enabled is TRUE and deleted_at is NULL;
+ 
+ -- name: get-all-inboxes
+-SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, client_domain, linked_email_inbox_id,
++SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, client_domain, signature, linked_email_inbox_id,
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('email', email, 'verification_status', verification_status, 'verified_at', verified_at) ORDER BY position, id) FROM inbox_email_addresses WHERE inbox_id = inboxes.id AND kind = 'alias'), '[]'::jsonb) AS aliases
+ FROM inboxes where deleted_at is NULL;
+ 
+ -- name: insert-inbox
+ INSERT INTO inboxes
+-(channel, config, "name", "from", enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, secret, linked_email_inbox_id, from_name_template)
+-VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
++(channel, config, "name", "from", enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, secret, linked_email_inbox_id, from_name_template, signature)
++VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12, ''))
+ RETURNING *, '[]'::jsonb AS aliases
+ 
+ -- name: get-inbox
+-SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, client_domain, secret, linked_email_inbox_id,
++SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, client_domain, signature, secret, linked_email_inbox_id,
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('email', email, 'verification_status', verification_status, 'verified_at', verified_at) ORDER BY position, id) FROM inbox_email_addresses WHERE inbox_id = inboxes.id AND kind = 'alias'), '[]'::jsonb) AS aliases
+ FROM inboxes where inboxes.id = $1 and deleted_at is NULL;
+ 
+ -- name: get-inbox-by-uuid
+-SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, client_domain, secret, linked_email_inbox_id,
++SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, client_domain, signature, secret, linked_email_inbox_id,
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('email', email, 'verification_status', verification_status, 'verified_at', verified_at) ORDER BY position, id) FROM inbox_email_addresses WHERE inbox_id = inboxes.id AND kind = 'alias'), '[]'::jsonb) AS aliases
+ FROM inboxes where uuid = $1 and deleted_at is NULL;
+ 
+ -- name: update
+ UPDATE inboxes
+-set channel = $2, config = $3, "name" = $4, "from" = $5, csat_enabled = $6, prompt_tags_on_reply = $7, reopen_window_hours = $8, enabled = $9, secret = $10, linked_email_inbox_id = $11, from_name_template = $12, updated_at = now()
++set channel = $2, config = $3, "name" = $4, "from" = $5, csat_enabled = $6, prompt_tags_on_reply = $7, reopen_window_hours = $8, enabled = $9, secret = $10, linked_email_inbox_id = $11, from_name_template = $12, signature = COALESCE($13, signature), updated_at = now()
+ where id = $1 and deleted_at is NULL
+ RETURNING *, '[]'::jsonb AS aliases;
+ 
+diff --git a/internal/kuraka/migrate.go b/internal/kuraka/migrate.go
+index cd94a197..70e1e3ee 100644
+--- a/internal/kuraka/migrate.go
++++ b/internal/kuraka/migrate.go
+@@ -49,7 +49,8 @@ func Migrate(db *sqlx.DB) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	_, err = tx.Exec(`ALTER TABLE inboxes ADD COLUMN IF NOT EXISTS client_domain TEXT NOT NULL DEFAULT '' CHECK (length(client_domain) <= 253)`)
++	_, err = tx.Exec(`ALTER TABLE inboxes ADD COLUMN IF NOT EXISTS client_domain TEXT NOT NULL DEFAULT '' CHECK (length(client_domain) <= 253),
++    ADD COLUMN IF NOT EXISTS signature TEXT NOT NULL DEFAULT ''`)
+ 	if err != nil {
+ 		return err
+ 	}
+diff --git a/internal/media/models/models.go b/internal/media/models/models.go
+index 1841e8bb..4c5e2b14 100644
+--- a/internal/media/models/models.go
++++ b/internal/media/models/models.go
+@@ -12,9 +12,10 @@ import (
+ 
+ const (
+ 	// TODO: pick these table names from their respective package/models/models.go
+-	ModelMessages     = "messages"
+-	ModelUser         = "users"
+-	ModelHelpArticles = "help_articles"
++	ModelMessages        = "messages"
++	ModelUser            = "users"
++	ModelHelpArticles    = "help_articles"
++	ModelInboxSignatures = "inbox_signatures"
+ 	// Kuraka: status icons.
+ 	ModelConversationStatuses = "conversation_statuses"
+ 	// Kuraka: automation rule icons.
+@@ -29,7 +30,7 @@ const (
+ 
+ // IsPublicModel reports whether media linked to the model type is served without authentication.
+ func IsPublicModel(modelType string) bool {
+-	return modelType == ModelHelpArticles || modelType == ModelConversationStatuses || modelType == ModelAutomationRules
++	return modelType == ModelHelpArticles || modelType == ModelInboxSignatures || modelType == ModelConversationStatuses || modelType == ModelAutomationRules
+ }
+ 
+ // Media represents an uploaded object in DB and storage backend.
+diff --git a/schema.sql b/schema.sql
+index c03c7d96..7cc04092 100644
+--- a/schema.sql
++++ b/schema.sql
+@@ -124,6 +124,7 @@ CREATE TABLE inboxes (
+ 	from_name_template TEXT NOT NULL DEFAULT '',
+ 	-- Kuraka: the client domain the inbox belongs to, for the inbox switcher.
+ 	client_domain TEXT NOT NULL DEFAULT '' CHECK (length(client_domain) <= 253),
++	signature TEXT NOT NULL DEFAULT '',
+ 	secret TEXT NULL,
+ 	linked_email_inbox_id INT REFERENCES inboxes(id) ON DELETE SET NULL,
+ 	CONSTRAINT constraint_inboxes_on_name CHECK (length("name") <= 140)
