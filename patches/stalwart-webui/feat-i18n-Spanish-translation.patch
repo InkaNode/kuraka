@@ -12,17 +12,17 @@ Kuraka-Adds-Es: La administración de correo está en español cuando el navegad
 Kuraka-Missing-En: The mail admin is only in English.
 Kuraka-Missing-Es: La administración de correo está solo en inglés.
 ---
- src/i18n/es.json  | 767 ++++++++++++++++++++++++++++++++++++++++++++++
- src/i18n/index.ts |   7 +-
- 2 files changed, 772 insertions(+), 2 deletions(-)
+ src/i18n/es.json  | 814 ++++++++++++++++++++++++++++++++++++++++++++++
+ src/i18n/index.ts |  11 +-
+ 2 files changed, 823 insertions(+), 2 deletions(-)
  create mode 100644 src/i18n/es.json
 
 diff --git a/src/i18n/es.json b/src/i18n/es.json
 new file mode 100644
-index 0000000..97bfe56
+index 0000000..202f2a3
 --- /dev/null
 +++ b/src/i18n/es.json
-@@ -0,0 +1,767 @@
+@@ -0,0 +1,814 @@
 +{
 +  "accounts": "Cuentas",
 +  "actions": {
@@ -176,6 +176,11 @@ index 0000000..97bfe56
 +    "viewDetails": "Ver detalles",
 +    "waiting": "Esperando más eventos"
 +  },
++  "destroyContents": {
++    "AddressBook": "Tambi?n se eliminar?n todos sus contactos.",
++    "Calendar": "Tambi?n se eliminar?n todos sus eventos.",
++    "Mailbox": "Tambi?n se eliminar?n todos sus mensajes."
++  },
 +  "duration": {
 +    "days": "Días",
 +    "hours": "Horas",
@@ -269,7 +274,8 @@ index 0000000..97bfe56
 +    "entriesOverLimit": "No agregado, el límite es {{max}}: {{list}}",
 +    "entriesSample_one": "{{list}} y {{count}} más",
 +    "entriesSample_other": "{{list}} y {{count}} más",
-+    "midnight": "medianoche"
++    "midnight": "medianoche",
++    "tableSummary": "{{changed}} de {{total}} modificados"
 +  },
 +  "filters": {
 +    "after": "Después de",
@@ -788,13 +794,54 @@ index 0000000..97bfe56
 +    "search": "Buscar",
 +    "searchLabel": "Buscar {{label}}",
 +    "noMatch": "Ninguna entrada coincide con “{{search}}”."
++  },
++  "image": {
++    "wrongType": "Elige una imagen de tipo {{types}}.",
++    "tooLarge": "La imagen ocupa {{size}} y el l?mite es {{limit}}.",
++    "notSquare": "La imagen mide {{width}} ? {{height}} y debe ser cuadrada.",
++    "tooSmall": "La imagen mide {{width}} ? {{height}} y debe medir al menos {{min}} ? {{min}}.",
++    "badUrl": "Ingresa una direcci?n que empiece por https://.",
++    "unreadable": "No se pudo leer el archivo como imagen.",
++    "onDark": "Oscuro",
++    "onLight": "Claro",
++    "squareMin": "cuadrada, de al menos {{min}} ? {{min}}",
++    "upTo": "hasta {{size}}",
++    "loadFailed": "No se pudo cargar la imagen.",
++    "remote": "Imagen remota",
++    "useUrl": "Usar una URL",
++    "remove": "Quitar",
++    "drop": "Suelta una imagen aqu?",
++    "upload": "Subir",
++    "url": "URL de la imagen",
++    "replace": "Reemplazar",
++    "reading": "Leyendo la imagen...",
++    "invalid": "El archivo no es una imagen"
++  },
++  "brand": {
++    "preview": "Vista previa",
++    "poweredBy": "Con tecnolog?a de Stalwart",
++    "previewSignIn": "Inicia sesi?n en {{name}}",
++    "previewCredentials": "Ingresa tus credenciales para continuar",
++    "previewSignInButton": "Iniciar sesi?n",
++    "previewInvite": "Invitaci?n: Revisi?n trimestral",
++    "previewInviteWhen": "Jueves, de 10:00 a 11:00 ? Organiza: carol@example.com",
++    "previewAccept": "Aceptar",
++    "previewMaybe": "Quiz?s",
++    "previewDecline": "Rechazar",
++    "hidePreview": "Ocultar vista previa",
++    "previewSignInTab": "P?gina de inicio de sesi?n",
++    "previewEmailTab": "Correo electr?nico",
++    "previewScheme": "Esquema de colores",
++    "light": "Claro",
++    "dark": "Oscuro",
++    "previewNote": "La vista previa usa los valores de este formulario. Los campos vac?os muestran el dise?o predeterminado."
 +  }
 +}
 diff --git a/src/i18n/index.ts b/src/i18n/index.ts
-index 96fa4ca..88497ca 100644
+index 96fa4ca..e8b0a21 100644
 --- a/src/i18n/index.ts
 +++ b/src/i18n/index.ts
-@@ -7,18 +7,21 @@
+@@ -7,18 +7,25 @@
  import i18n from 'i18next';
  import { initReactI18next } from 'react-i18next';
  import en from './en.json';
@@ -802,6 +849,10 @@ index 96fa4ca..88497ca 100644
  
  const RTL_LANGUAGES = ['ar', 'he', 'fa', 'ur'];
  
++i18n.on('languageChanged', () => {
++  document.documentElement.lang = i18n.resolvedLanguage || 'en';
++});
++
  i18n.use(initReactI18next).init({
 -  resources: { en: { translation: en } },
 +  resources: { en: { translation: en }, es: { translation: es } },
