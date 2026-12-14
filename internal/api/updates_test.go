@@ -213,6 +213,15 @@ func TestUpdateWebUI(t *testing.T) {
 	h, gh, _, _, _ := updatesHarness(t)
 	h.root.do("POST", "/updates/webui", nil, 409)
 	h.root.do("POST", "/updates/check", nil, 200)
+	for key, value := range map[string]string{webuiSetting: gh.tags[kurakaRepo], webuiVersionSetting: "v2.1.3"} {
+		if err := h.st.SetSetting(context.Background(), key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if v := decodeUpdates(t, h.root.do("GET", "/updates", nil, 200)); v.WebUI.Current != "v2.1.3" ||
+		v.WebUI.Latest != patches.Upstream("stalwart-webui") || v.WebUI.State != "available" || v.WebUI.Kind != "version" {
+		t.Fatalf("webui update under the same Kuraka tag: %+v", v.WebUI)
+	}
 	v := decodeUpdates(t, h.root.do("POST", "/updates/webui", nil, 200))
 	if v.WebUI.Current != patches.Upstream("stalwart-webui") || v.WebUI.State != "current" {
 		t.Fatalf("webui: %+v", v.WebUI)

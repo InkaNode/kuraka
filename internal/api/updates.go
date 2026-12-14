@@ -363,7 +363,12 @@ func (s *Server) updatesBody(ctx context.Context) (any, error) {
 	if status == "error" {
 		self["message"] = message
 	}
-	web := map[string]any{"latest": webuiVersion, "current": appliedVersion, "state": versionState(applied, webui), "patches": webuiPatches}
+	webuiState := versionState(applied, webui)
+	if webuiState == "current" {
+		// Kuraka can publish a new WebUI under the same release tag.
+		webuiState = versionState(appliedVersion, webuiVersion)
+	}
+	web := map[string]any{"latest": webuiVersion, "current": appliedVersion, "state": webuiState, "patches": webuiPatches}
 	updateKind(web, appliedVersion, webuiVersion)
 	out := map[string]any{
 		"checked_at":  nil,
