@@ -1,0 +1,3004 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kuraka <kuraka@localhost>
+Date: Mon, 14 Dec 2026 18:30:49 -0500
+Subject: [PATCH] feat(conversations): merge conversations
+
+Kuraka-Severity: required
+Kuraka-Missing-En: Agents cannot merge cases or choose the channel for replies to a merged case.
+Kuraka-Missing-Es: Los agentes no pueden unir casos ni elegir el canal para responder.
+Kuraka-Adds-En: Agents can merge and separate cases, read their combined history, and reply through a selected channel.
+Kuraka-Adds-Es: Los agentes pueden unir y separar casos, ver su historial y responder por el canal elegido.
+---
+ cmd/chat.go                            |   3 +
+ cmd/conversation.go                    |  39 +++-
+ cmd/conversation_merge.go              |  54 +++++
+ cmd/conversation_merge_test.go         | 200 ++++++++++++++++
+ cmd/handlers.go                        |   3 +
+ cmd/messages.go                        |  18 +-
+ cmd/meta_webhook.go                    |   2 +-
+ cmd/search.go                          |  98 +++++++-
+ cmd/whatsapp_webhook.go                |   2 +-
+ cmd/widget_transcript.go               |   2 +-
+ i18n/en-US.json                        |  10 +
+ i18n/es-ES.json                        |  10 +
+ internal/aiagent/worker.go             |   6 +-
+ internal/automation/evaluator.go       |   3 +
+ internal/conversation/conversation.go  |  45 +++-
+ internal/conversation/merge.go         | 294 ++++++++++++++++++++++++
+ internal/conversation/merge_test.go    | 303 +++++++++++++++++++++++++
+ internal/conversation/message.go       | 138 ++++++++---
+ internal/conversation/models/models.go |  19 ++
+ internal/conversation/queries.sql      | 231 ++++++++++++-------
+ internal/conversation/whatsapp.go      |  12 +-
+ internal/conversation/whatsapp_test.go |   6 +-
+ internal/conversation/ws.go            |   4 +-
+ internal/csat/queries.sql              |   9 +-
+ internal/kuraka/migrate.go             |  12 +
+ internal/search/models/models.go       |   6 +
+ internal/search/queries.sql            |  35 ++-
+ internal/search/search.go              |  27 ++-
+ internal/sla/queries.sql               |  29 ++-
+ schema.sql                             |  11 +
+ 30 files changed, 1445 insertions(+), 186 deletions(-)
+ create mode 100644 cmd/conversation_merge.go
+ create mode 100644 cmd/conversation_merge_test.go
+ create mode 100644 internal/conversation/merge.go
+ create mode 100644 internal/conversation/merge_test.go
+
+diff --git a/cmd/chat.go b/cmd/chat.go
+index 4ce693b5..65c81382 100644
+--- a/cmd/chat.go
++++ b/cmd/chat.go
+@@ -1479,6 +1479,9 @@ func getSessionDuration(config livechat.Config) time.Duration {
+ 
+ // canReply rejects widget replies to ended chats.
+ func canReply(r *fastglue.Request, conversation cmodels.Conversation) error {
++	if conversation.MergedIntoUUID.Valid {
++		return nil
++	}
+ 	switch conversation.Status.String {
+ 	case cmodels.StatusResolved, cmodels.StatusClosed:
+ 		app := r.Context.(*App)
+diff --git a/cmd/conversation.go b/cmd/conversation.go
+index 3169c58c..93575a7d 100644
+--- a/cmd/conversation.go
++++ b/cmd/conversation.go
+@@ -414,7 +414,7 @@ func handleDownloadConversationTranscript(r *fastglue.Request) error {
+ 	}
+ 
+ 	private := false
+-	messages, err := app.conversation.GetAllConversationMessages(uuid, &private, []string{cmodels.MessageIncoming, cmodels.MessageOutgoing}, 0)
++	messages, err := app.conversation.GetAllConversationMessages(uuid, &private, []string{cmodels.MessageIncoming, cmodels.MessageOutgoing}, 0, false)
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+@@ -567,6 +567,9 @@ func handleUpdateUserAssignee(r *fastglue.Request) error {
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
++	if err := rejectMergedConversation(app, conversation); err != nil {
++		return sendErrorEnvelope(r, err)
++	}
+ 
+ 	// Already assigned?
+ 	if conversation.AssignedUserID.Int == req.AssigneeID {
+@@ -610,6 +613,9 @@ func handleUpdateTeamAssignee(r *fastglue.Request) error {
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
++	if err := rejectMergedConversation(app, conversation); err != nil {
++		return sendErrorEnvelope(r, err)
++	}
+ 
+ 	// Already assigned?
+ 	if conversation.AssignedTeamID.Int == assigneeID {
+@@ -645,10 +651,13 @@ func handleUpdateConversationPriority(r *fastglue.Request) error {
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+-	_, err = enforceConversationAccess(app, uuid, user)
++	conv, err := enforceConversationAccess(app, uuid, user)
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
++	if err := rejectMergedConversation(app, conv); err != nil {
++		return sendErrorEnvelope(r, err)
++	}
+ 	if err := app.conversation.UpdateConversationPriority(uuid, 0 /**priority_id**/, priority, user); err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+@@ -696,6 +705,9 @@ func handleUpdateConversationStatus(r *fastglue.Request) error {
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
++	if err := rejectMergedConversation(app, conversation); err != nil {
++		return sendErrorEnvelope(r, err)
++	}
+ 
+ 	// Update conversation status.
+ 	if err := app.conversation.UpdateConversationStatus(uuid, 0 /**status_id**/, status, snoozedUntil, user); err != nil {
+@@ -735,10 +747,13 @@ func handleUpdateConversationtags(r *fastglue.Request) error {
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+-	_, err = enforceConversationAccess(app, uuid, user)
++	conv, err := enforceConversationAccess(app, uuid, user)
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
++	if err := rejectMergedConversation(app, conv); err != nil {
++		return sendErrorEnvelope(r, err)
++	}
+ 
+ 	if err := app.conversation.SetConversationTags(uuid, action, tagNames, user); err != nil {
+ 		return sendErrorEnvelope(r, err)
+@@ -837,10 +852,13 @@ func handleRemoveUserAssignee(r *fastglue.Request) error {
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+-	_, err = enforceConversationAccess(app, uuid, user)
++	conv, err := enforceConversationAccess(app, uuid, user)
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
++	if err := rejectMergedConversation(app, conv); err != nil {
++		return sendErrorEnvelope(r, err)
++	}
+ 	if err = app.conversation.UnassignConversationUser(uuid, user); err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+@@ -858,10 +876,13 @@ func handleRemoveTeamAssignee(r *fastglue.Request) error {
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+-	_, err = enforceConversationAccess(app, uuid, user)
++	conv, err := enforceConversationAccess(app, uuid, user)
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
++	if err := rejectMergedConversation(app, conv); err != nil {
++		return sendErrorEnvelope(r, err)
++	}
+ 	if err = app.conversation.RemoveConversationAssignee(uuid, "team", user); err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+@@ -956,7 +977,7 @@ func handleCreateConversation(r *fastglue.Request) error {
+ 		subject, appendRefNum = "", false
+ 		// A contact gets one open WhatsApp conversation per inbox. The lock keeps an incoming message from creating one between this check and the create below.
+ 		defer lockWhatsAppConversation(contactID, req.InboxID)()
+-		_, openUUID, lookupErr := app.conversation.GetLatestOpenConversationForContact(contactID, req.InboxID)
++		_, openUUID, lookupErr := app.conversation.GetLatestOpenConversationForContact(contactID, req.InboxID, false)
+ 		switch {
+ 		case lookupErr == nil:
+ 			existing, accessErr := accessibleConversation(app, openUUID, user)
+@@ -1022,10 +1043,10 @@ func handleCreateConversation(r *fastglue.Request) error {
+ 			meta[conversation.MetaWhatsAppSkipWindowCheck] = true
+ 			content = app.conversation.RenderStaffTemplate(conversationUUID, auser.ID, req.Content)
+ 		}
+-		_, sendErr = app.conversation.QueueReply(media, req.InboxID, auser.ID, contactID, conversationUUID, content, nil /** to **/, nil /** cc **/, nil /** bcc **/, "" /** sendFrom **/, meta, false /** addSignature **/)
++		_, sendErr = app.conversation.QueueReply(media, auser.ID, conversationUUID, conversationUUID, content, nil /** to **/, nil /** cc **/, nil /** bcc **/, "" /** sendFrom **/, meta, false /** addSignature **/)
+ 	case req.Initiator == umodels.UserTypeAgent:
+ 		content := app.conversation.RenderStaffTemplate(conversationUUID, auser.ID, req.Content)
+-		_, sendErr = app.conversation.QueueReply(media, req.InboxID, auser.ID, contactID, conversationUUID, content, to, req.CC, req.BCC, req.SendFrom, map[string]any{} /** meta **/, false /** addSignature **/)
++		_, sendErr = app.conversation.QueueReply(media, auser.ID, conversationUUID, conversationUUID, content, to, req.CC, req.BCC, req.SendFrom, map[string]any{} /** meta **/, false /** addSignature **/)
+ 	case req.Initiator == umodels.UserTypeContact:
+ 		agentInitiated = false
+ 		_, sendErr = app.conversation.CreateContactMessage(media, contactID, conversationUUID, req.Content, cmodels.ContentTypeHTML, true, req.SourceID, auser.ID)
+@@ -1074,7 +1095,7 @@ func handleGetWhatsAppOpenConversation(r *fastglue.Request) error {
+ 	}
+ 
+ 	resp := whatsAppOpenConversationResponse{}
+-	_, uuid, err := app.conversation.GetLatestOpenConversationForContact(contactID, inboxID)
++	_, uuid, err := app.conversation.GetLatestOpenConversationForContact(contactID, inboxID, false)
+ 	switch {
+ 	case err == nil:
+ 		resp.Exists = true
+diff --git a/cmd/conversation_merge.go b/cmd/conversation_merge.go
+new file mode 100644
+index 00000000..e5d12bee
+--- /dev/null
++++ b/cmd/conversation_merge.go
+@@ -0,0 +1,54 @@
++package main
++
++import (
++	amodels "github.com/abhinavxd/libredesk/internal/auth/models"
++	cmodels "github.com/abhinavxd/libredesk/internal/conversation/models"
++	"github.com/abhinavxd/libredesk/internal/envelope"
++	"github.com/valyala/fasthttp"
++	"github.com/zerodha/fastglue"
++)
++
++func rejectMergedConversation(app *App, conv *cmodels.Conversation) error {
++	if conv == nil || !conv.MergedIntoUUID.Valid {
++		return nil
++	}
++	return envelope.NewError(envelope.InputError,
++		app.i18n.Ts("conversation.merge.mergedIntoReply", "primary", conv.MergedIntoReferenceNumber.String), nil)
++}
++
++func handleMergeConversations(r *fastglue.Request) error {
++	app := r.Context.(*App)
++	var req struct {
++		SecondaryUUIDs []string `json:"secondary_uuids"`
++		ChannelInboxID int      `json:"channel_inbox_id"`
++	}
++	if err := r.Decode(&req, "json"); err != nil {
++		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("errors.parsingRequest"), nil, envelope.InputError)
++	}
++	user, err := app.user.GetAgentCachedOrLoad(r.RequestCtx.UserValue("user").(amodels.User).ID)
++	if err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++	if err := app.conversation.MergeConversations(r.RequestCtx.UserValue("uuid").(string), req.SecondaryUUIDs, req.ChannelInboxID, user); err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++	return r.SendEnvelope(true)
++}
++
++func handleUnmergeConversation(r *fastglue.Request) error {
++	app := r.Context.(*App)
++	var req struct {
++		SecondaryUUID string `json:"secondary_uuid"`
++	}
++	if err := r.Decode(&req, "json"); err != nil {
++		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("errors.parsingRequest"), nil, envelope.InputError)
++	}
++	user, err := app.user.GetAgentCachedOrLoad(r.RequestCtx.UserValue("user").(amodels.User).ID)
++	if err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++	if err := app.conversation.UnmergeConversation(r.RequestCtx.UserValue("uuid").(string), req.SecondaryUUID, user); err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++	return r.SendEnvelope(true)
++}
+diff --git a/cmd/conversation_merge_test.go b/cmd/conversation_merge_test.go
+new file mode 100644
+index 00000000..1b856fcf
+--- /dev/null
++++ b/cmd/conversation_merge_test.go
+@@ -0,0 +1,200 @@
++package main
++
++import (
++	"encoding/json"
++	"fmt"
++	"net/url"
++	"strings"
++	"testing"
++
++	amodels "github.com/abhinavxd/libredesk/internal/auth/models"
++	authzmodels "github.com/abhinavxd/libredesk/internal/authz/models"
++	"github.com/abhinavxd/libredesk/internal/conversation"
++	cmodels "github.com/abhinavxd/libredesk/internal/conversation/models"
++	"github.com/abhinavxd/libredesk/internal/inbox"
++	"github.com/abhinavxd/libredesk/internal/search"
++	"github.com/abhinavxd/libredesk/internal/testutil"
++	"github.com/abhinavxd/libredesk/internal/user"
++	"github.com/google/uuid"
++	"github.com/stretchr/testify/require"
++	"github.com/valyala/fasthttp"
++	"github.com/zerodha/fastglue"
++	"github.com/zerodha/logf"
++)
++
++func invokeMergeHandler(t *testing.T, h func(*fastglue.Request) error, app *App, userID int, method, rawURL, body string, params map[string]string) (int, map[string]any) {
++	t.Helper()
++	ctx := &fasthttp.RequestCtx{}
++	ctx.Request.Header.SetMethod(method)
++	ctx.Request.SetRequestURI(rawURL)
++	if body != "" {
++		ctx.Request.SetBodyString(body)
++		ctx.Request.Header.SetContentType("application/json")
++	}
++	ctx.SetUserValue("user", amodels.User{ID: userID})
++	for k, v := range params {
++		ctx.SetUserValue(k, v)
++	}
++	require.NoError(t, h(&fastglue.Request{RequestCtx: ctx, Context: app}))
++	var resp map[string]any
++	require.NoError(t, json.Unmarshal(ctx.Response.Body(), &resp))
++	return ctx.Response.StatusCode(), resp
++}
++
++func TestConversationMergeHTTP(t *testing.T) {
++	db := testutil.NewDB(t, "cmd_merge")
++	lo := logf.New(logf.Opts{Level: logf.FatalLevel})
++	lang := testutil.NewI18n(t)
++	users, err := user.New(lang, user.Opts{DB: db, Lo: &lo})
++	require.NoError(t, err)
++	inboxes, err := inbox.New(&lo, db, lang, "0123456789abcdef0123456789abcdef")
++	require.NoError(t, err)
++	convs, err := conversation.New(nil, lang, nil, nil, nil, inboxes, users, nil, nil, nil, nil, nil, nil, nil, nil,
++		conversation.Opts{DB: db, Lo: &lo})
++	require.NoError(t, err)
++	lookup, err := search.New(search.Opts{DB: db, Lo: &lo, I18n: lang, FilterLocation: convs.FilterLocation})
++	require.NoError(t, err)
++
++	app := &App{db: db, lo: &lo, i18n: lang, user: users, inbox: inboxes, conversation: convs, search: lookup}
++
++	var roleAllID, roleLimitedID int
++	require.NoError(t, db.Get(&roleAllID, `INSERT INTO roles (name, permissions) VALUES ('merge_all', $1) RETURNING id`,
++		fmt.Sprintf("{%s,%s,%s,%s,%s,%s,%s,%s}",
++			authzmodels.PermConversationsRead, authzmodels.PermConversationsReadAll,
++			"conversations:write", authzmodels.PermMessagesRead,
++			authzmodels.PermMessagesWrite, authzmodels.PermMessagesWritePrivate,
++			authzmodels.PermConversationsUpdateStatus, authzmodels.PermConversationsUpdateTags)))
++	require.NoError(t, db.Get(&roleLimitedID, `INSERT INTO roles (name, permissions) VALUES ('merge_limited', $1) RETURNING id`,
++		fmt.Sprintf("{%s,%s,%s}", authzmodels.PermConversationsRead, authzmodels.PermConversationsReadAssigned, "conversations:write")))
++
++	createAgent := func(name string, roleID int) int {
++		var id int
++		require.NoError(t, db.Get(&id, `INSERT INTO users (type, first_name, last_name, email, enabled)
++			VALUES ('agent', $1, 'Agent', $2, true) RETURNING id`, name, strings.ToLower(name)+"@example.test"))
++		_, err := db.Exec(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)`, id, roleID)
++		require.NoError(t, err)
++		return id
++	}
++	adminID := createAgent("Admin", roleAllID)
++	limitedID := createAgent("Limited", roleLimitedID)
++
++	var emailInboxID int
++	require.NoError(t, db.Get(&emailInboxID, `INSERT INTO inboxes (channel, name, "from", enabled)
++		VALUES ('email', 'Support Email', 'support@example.test', true) RETURNING id`))
++
++	createConv := func(contactName, email, phone, subject string, assignedUserID int) cmodels.Conversation {
++		var contactID int
++		require.NoError(t, db.Get(&contactID, `INSERT INTO users (type, first_name, last_name, email, phone_number)
++			VALUES ('contact', $1, 'User', $2, $3) RETURNING id`, contactName, email, phone))
++		var conv cmodels.Conversation
++		require.NoError(t, db.Get(&conv, `INSERT INTO conversations (contact_id, inbox_id, subject, status_id, assigned_user_id)
++			VALUES ($1, $2, $3, (SELECT id FROM conversation_statuses WHERE name = 'Open'), NULLIF($4, 0))
++			RETURNING id, uuid, reference_number, contact_id, inbox_id, subject`, contactID, emailInboxID, subject, assignedUserID))
++		return conv
++	}
++
++	primary := createConv("Alice", "alice@example.test", "+15550001", "Primary billing", limitedID)
++	secondary := createConv("Bob", "bob@example.test", "+15550002", "Secondary invoice", adminID)
++	extra := createConv("Carol", "carol@example.test", "+15550003", "Third topic", limitedID)
++	_, err = db.Exec(`INSERT INTO conversation_messages (conversation_id, type, status, sender_id, sender_type, content, text_content, content_type)
++		VALUES ($1, 'incoming', 'received', $2, 'contact', 'unique-picker-phrase', 'unique-picker-phrase', 'text')`,
++		extra.ID, extra.ContactID)
++	require.NoError(t, err)
++
++	// Merge validation & permissions.
++	status, _ := invokeMergeHandler(t, handleMergeConversations, app, adminID, "POST", "/api/v1/conversations/"+primary.UUID+"/merge",
++		fmt.Sprintf(`{"secondary_uuids":[],"channel_inbox_id":%d}`, emailInboxID), map[string]string{"uuid": primary.UUID})
++	require.Equal(t, fasthttp.StatusBadRequest, status)
++
++	status, _ = invokeMergeHandler(t, handleMergeConversations, app, adminID, "POST", "/api/v1/conversations/"+primary.UUID+"/merge",
++		fmt.Sprintf(`{"secondary_uuids":["%s"],"channel_inbox_id":%d}`, uuid.NewString(), emailInboxID), map[string]string{"uuid": primary.UUID})
++	require.Equal(t, fasthttp.StatusNotFound, status)
++
++	// Agent without access to secondary gets 403.
++	status, _ = invokeMergeHandler(t, handleMergeConversations, app, limitedID, "POST", "/api/v1/conversations/"+primary.UUID+"/merge",
++		fmt.Sprintf(`{"secondary_uuids":["%s"],"channel_inbox_id":%d}`, secondary.UUID, emailInboxID), map[string]string{"uuid": primary.UUID})
++	require.Equal(t, fasthttp.StatusForbidden, status)
++
++	// Admin merges secondary into primary.
++	status, _ = invokeMergeHandler(t, handleMergeConversations, app, adminID, "POST", "/api/v1/conversations/"+primary.UUID+"/merge",
++		fmt.Sprintf(`{"secondary_uuids":["%s"],"channel_inbox_id":%d}`, secondary.UUID, emailInboxID), map[string]string{"uuid": primary.UUID})
++	require.Equal(t, fasthttp.StatusOK, status)
++
++	// List & count exclude secondaries.
++	counts, err := convs.GetSidebarCounts(adminID, []string{authzmodels.PermConversationsRead, authzmodels.PermConversationsReadAll}, nil, nil)
++	require.NoError(t, err)
++	require.Equal(t, 2, counts.All)
++	activeCount, err := convs.ActiveUserConversationsCount(adminID)
++	require.NoError(t, err)
++	require.Zero(t, activeCount)
++
++	// Agent writes and metadata mutations on secondary are refused with InputError.
++	wantMsg := "merged into #" + primary.ReferenceNumber
++	for _, tc := range []struct {
++		name    string
++		handler func(*fastglue.Request) error
++		method  string
++		body    string
++		params  map[string]string
++	}{
++		{"private note", handleSendMessage, "POST", `{"message":"note","private":true,"sender_type":"agent"}`, map[string]string{"cuuid": secondary.UUID}},
++		{"agent reply", handleSendMessage, "POST", `{"message":"reply","private":false,"sender_type":"agent"}`, map[string]string{"cuuid": secondary.UUID}},
++		{"status", handleUpdateConversationStatus, "PUT", `{"status":"Resolved"}`, map[string]string{"uuid": secondary.UUID}},
++		{"priority", handleUpdateConversationPriority, "PUT", `{"priority":"High"}`, map[string]string{"uuid": secondary.UUID}},
++		{"assignee", handleUpdateUserAssignee, "PUT", fmt.Sprintf(`{"assignee_id":%d}`, adminID), map[string]string{"uuid": secondary.UUID}},
++		{"tags", handleUpdateConversationtags, "POST", `{"tags":["vip"],"action":"add"}`, map[string]string{"uuid": secondary.UUID}},
++	} {
++		t.Run("refuse_"+tc.name, func(t *testing.T) {
++			code, resp := invokeMergeHandler(t, tc.handler, app, adminID, tc.method, "/test", tc.body, tc.params)
++			require.Equal(t, fasthttp.StatusBadRequest, code)
++			require.Contains(t, resp["message"], wantMsg)
++		})
++	}
++
++	// Picker endpoint: matches ref, #ref, uuid, URL, subject, message text, contact name/email/phone; excludes secondaries & exclude_uuid; respects scope.
++	for _, q := range []string{
++		"#" + extra.ReferenceNumber,
++		extra.ReferenceNumber,
++		extra.UUID,
++		"https://desk.example.test/inboxes/all/conversation/" + extra.ReferenceNumber,
++		"Third topic",
++		"unique-picker-phrase",
++		"Carol",
++		"carol@example.test",
++		"+15550003",
++	} {
++		u := "/api/v1/conversations/merge-candidates?q=" + url.QueryEscape(q) + "&exclude_uuid=" + primary.UUID
++		code, resp := invokeMergeHandler(t, handleSearchMergeCandidates, app, adminID, "GET", u, "", nil)
++		require.Equal(t, fasthttp.StatusOK, code, q)
++		items := resp["data"].([]any)
++		require.Len(t, items, 1, q)
++		item := items[0].(map[string]any)
++		require.Equal(t, extra.UUID, item["uuid"], q)
++		require.Equal(t, "email", item["channel"], q)
++		contact := item["contact"].(map[string]any)
++		require.Equal(t, "Carol User", contact["name"], q)
++		require.Equal(t, "carol@example.test", contact["email"], q)
++		require.Equal(t, "+15550003", contact["phone"], q)
++		require.NotZero(t, contact["id"], q)
++	}
++
++	// Excluded primary does not appear, and secondary does not appear.
++	code, resp := invokeMergeHandler(t, handleSearchMergeCandidates, app, adminID, "GET",
++		"/api/v1/conversations/merge-candidates?q="+primary.ReferenceNumber+"&exclude_uuid="+primary.UUID, "", nil)
++	require.Equal(t, fasthttp.StatusOK, code)
++	require.Empty(t, resp["data"].([]any))
++
++	code, resp = invokeMergeHandler(t, handleSearchMergeCandidates, app, limitedID, "GET",
++		"/api/v1/conversations/merge-candidates?q="+secondary.ReferenceNumber, "", nil)
++	require.Equal(t, fasthttp.StatusOK, code)
++	require.Empty(t, resp["data"].([]any))
++
++	// Unmerge permission & success.
++	status, _ = invokeMergeHandler(t, handleUnmergeConversation, app, limitedID, "POST", "/api/v1/conversations/"+primary.UUID+"/unmerge",
++		fmt.Sprintf(`{"secondary_uuid":"%s"}`, secondary.UUID), map[string]string{"uuid": primary.UUID})
++	require.Equal(t, fasthttp.StatusForbidden, status)
++
++	status, _ = invokeMergeHandler(t, handleUnmergeConversation, app, adminID, "POST", "/api/v1/conversations/"+primary.UUID+"/unmerge",
++		fmt.Sprintf(`{"secondary_uuid":"%s"}`, secondary.UUID), map[string]string{"uuid": primary.UUID})
++	require.Equal(t, fasthttp.StatusOK, status)
++}
+diff --git a/cmd/handlers.go b/cmd/handlers.go
+index 10d87d66..bc16c4c9 100644
+--- a/cmd/handlers.go
++++ b/cmd/handlers.go
+@@ -81,6 +81,8 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
+ 	g.PUT("/api/v1/conversations/{cuuid}/messages/{uuid}/retry", perm(handleRetryMessage, "messages:write"))
+ 	g.DELETE("/api/v1/conversations/{cuuid}/messages/{uuid}", perm(handleDeleteMessage, "messages:write_private"))
+ 	g.POST("/api/v1/conversations", perm(handleCreateConversation, "conversations:write"))
++	g.POST("/api/v1/conversations/{uuid}/merge", perm(handleMergeConversations, "conversations:write"))
++	g.POST("/api/v1/conversations/{uuid}/unmerge", perm(handleUnmergeConversation, "conversations:write"))
+ 	g.PUT("/api/v1/conversations/{uuid}/custom-attributes", auth(handleUpdateConversationCustomAttributes))
+ 	g.PUT("/api/v1/conversations/{uuid}/contacts/custom-attributes", auth(handleUpdateContactCustomAttributes))
+ 	// Draft endpoints
+@@ -90,6 +92,7 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
+ 
+ 	// Search.
+ 	g.GET("/api/v1/conversations/search", perm(handleSearchConversations, "conversations:read"))
++	g.GET("/api/v1/conversations/merge-candidates", perm(handleSearchMergeCandidates, "conversations:read"))
+ 	g.GET("/api/v1/messages/search", perm(handleSearchMessages, "messages:read"))
+ 	g.GET("/api/v1/contacts/search", perm(handleSearchContacts, "contacts:read"))
+ 
+diff --git a/cmd/messages.go b/cmd/messages.go
+index 0df244cd..42bbbc46 100644
+--- a/cmd/messages.go
++++ b/cmd/messages.go
+@@ -70,7 +70,7 @@ func handleGetMessages(r *fastglue.Request) error {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+ 
+-	messages, pageSize, err := app.conversation.GetConversationMessages(uuid, page, pageSize, private, msgTypes)
++	messages, pageSize, err := app.conversation.GetAgentConversationMessages(uuid, page, pageSize, private, msgTypes)
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+@@ -129,7 +129,7 @@ func handleGetMessage(r *fastglue.Request) error {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+ 
+-	if message.ConversationUUID != cuuid {
++	if message.ConversationUUID != cuuid && message.MergedIntoUUID.String != cuuid {
+ 		return sendErrorEnvelope(r, envelope.NewError(envelope.PermissionError, "Permission denied", nil))
+ 	}
+ 
+@@ -216,9 +216,17 @@ func handleSendMessage(r *fastglue.Request) error {
+ 	if !canCreateConversationMessage(user, req) {
+ 		return r.SendErrorEnvelope(fasthttp.StatusForbidden, app.i18n.T("status.deniedPermission"), nil, envelope.PermissionError)
+ 	}
++	if err := rejectMergedConversation(app, conv); err != nil {
++		return sendErrorEnvelope(r, err)
++	}
+ 
++	// Notes and contact-authored messages retain their existing inbox checks.
++	inboxID := conv.InboxID
++	if req.SenderType == umodels.UserTypeAgent && !req.Private {
++		inboxID = conv.ReplyInboxID
++	}
+ 	// Make sure the inbox is enabled.
+-	inbox, err := app.inbox.GetDBRecord(conv.InboxID)
++	inbox, err := app.inbox.GetDBRecord(inboxID)
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+@@ -289,12 +297,12 @@ func handleSendMessage(r *fastglue.Request) error {
+ 	if req.WhatsAppTemplateID > 0 {
+ 		meta["whatsapp_template_id"] = req.WhatsAppTemplateID
+ 	} else {
+-		content = app.conversation.RenderStaffTemplate(cuuid, user.ID, content)
++		content = app.conversation.RenderStaffTemplate(conv.ReplyConversationUUID, user.ID, content)
+ 	}
+ 	if len(req.WhatsAppTemplateParams) > 0 {
+ 		meta["whatsapp_template_params"] = req.WhatsAppTemplateParams
+ 	}
+-	message, err := app.conversation.QueueReply(media, conv.InboxID, user.ID, conv.ContactID, cuuid, content, req.To, req.CC, req.BCC, req.SendFrom, meta, req.addInboxSignature())
++	message, err := app.conversation.QueueReply(media, user.ID, cuuid, conv.ReplyConversationUUID, content, req.To, req.CC, req.BCC, req.SendFrom, meta, req.addInboxSignature())
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+diff --git a/cmd/meta_webhook.go b/cmd/meta_webhook.go
+index 2636dc39..18ce7ac5 100644
+--- a/cmd/meta_webhook.go
++++ b/cmd/meta_webhook.go
+@@ -182,7 +182,7 @@ func ingestMetaMessage(ctx context.Context, app *App, rec imodels.Inbox, ev meta
+ 
+ 	defer lockWhatsAppConversation(contactID, rec.ID)()
+ 	isNew := false
+-	convID, convUUID, err := app.conversation.GetLatestOpenConversationForContact(contactID, rec.ID)
++	convID, convUUID, err := app.conversation.GetLatestOpenConversationForContact(contactID, rec.ID, true)
+ 	if errors.Is(err, sql.ErrNoRows) && rec.ReopenWindowHours > 0 {
+ 		convID, convUUID, err = app.conversation.GetReopenableConversationForContact(contactID, rec.ID, rec.ReopenWindowHours)
+ 	}
+diff --git a/cmd/search.go b/cmd/search.go
+index fad294ae..6699fe77 100644
+--- a/cmd/search.go
++++ b/cmd/search.go
+@@ -5,12 +5,15 @@ import (
+ 	"slices"
+ 	"strconv"
+ 	"strings"
++	"time"
+ 
+ 	amodels "github.com/abhinavxd/libredesk/internal/auth/models"
+ 	authzmodels "github.com/abhinavxd/libredesk/internal/authz/models"
+ 	"github.com/abhinavxd/libredesk/internal/envelope"
+ 	searchmanager "github.com/abhinavxd/libredesk/internal/search"
+ 	smodels "github.com/abhinavxd/libredesk/internal/search/models"
++	"github.com/google/uuid"
++	"github.com/volatiletech/null/v9"
+ 	"github.com/zerodha/fastglue"
+ )
+ 
+@@ -20,8 +23,29 @@ const (
+ 	maxConversationSearchLimit = 1000
+ 	maxMessageSearchLimit      = 30
+ 	maxContactSearchLimit      = 15
++	maxMergeCandidateLimit     = 20
+ )
+ 
++type mergeCandidateContact struct {
++	ID    int         `json:"id"`
++	Name  string      `json:"name"`
++	Email null.String `json:"email"`
++	Phone null.String `json:"phone"`
++}
++
++type mergeCandidate struct {
++	UUID            string                `json:"uuid"`
++	ReferenceNumber string                `json:"reference_number"`
++	Subject         null.String           `json:"subject"`
++	InboxID         int                   `json:"inbox_id"`
++	InboxName       null.String           `json:"inbox_name"`
++	Channel         null.String           `json:"channel"`
++	Contact         mergeCandidateContact `json:"contact"`
++	CreatedAt       time.Time             `json:"created_at"`
++	LastMessageAt   null.Time             `json:"last_message_at"`
++	Status          null.String           `json:"status"`
++}
++
+ type searchPageResults struct {
+ 	Results    any    `json:"results"`
+ 	PerPage    int    `json:"per_page"`
+@@ -29,6 +53,64 @@ type searchPageResults struct {
+ 	NextCursor string `json:"next_cursor"`
+ }
+ 
++func handleSearchMergeCandidates(r *fastglue.Request) error {
++	app := r.Context.(*App)
++	user, _ := r.RequestCtx.UserValue("user").(amodels.User)
++	rawQ := strings.TrimSpace(string(r.RequestCtx.QueryArgs().Peek("q")))
++	if rawQ == "" {
++		return r.SendEnvelope([]mergeCandidate{})
++	}
++	term, err := parseSearchTerm(app, rawQ, true)
++	if err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++	excludeUUID := strings.TrimSpace(string(r.RequestCtx.QueryArgs().Peek("exclude_uuid")))
++	if parsed, err := uuid.Parse(excludeUUID); err == nil {
++		excludeUUID = parsed.String()
++	} else {
++		excludeUUID = ""
++	}
++	scope, err := readScope(app, user.ID)
++	if err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++	limit := maxMergeCandidateLimit
++	if excludeUUID != "" {
++		limit++
++	}
++	results, err := app.search.ConversationFirstPage(term, scope, limit)
++	if err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++	candidates := make([]mergeCandidate, 0, min(len(results), maxMergeCandidateLimit))
++	for _, res := range results {
++		if excludeUUID != "" && res.UUID == excludeUUID {
++			continue
++		}
++		candidates = append(candidates, mergeCandidate{
++			UUID:            res.UUID,
++			ReferenceNumber: res.ReferenceNumber,
++			Subject:         res.Subject,
++			InboxID:         res.InboxID,
++			InboxName:       res.InboxName,
++			Channel:         res.InboxChannel,
++			Contact: mergeCandidateContact{
++				ID:    res.Contact.ID,
++				Name:  strings.TrimSpace(res.Contact.FirstName + " " + res.Contact.LastName.String),
++				Email: res.Contact.Email,
++				Phone: res.Contact.PhoneNumber,
++			},
++			CreatedAt:     res.CreatedAt,
++			LastMessageAt: res.LastMessageAt,
++			Status:        res.Status,
++		})
++		if len(candidates) == maxMergeCandidateLimit {
++			break
++		}
++	}
++	return r.SendEnvelope(candidates)
++}
++
+ func handleSearchConversations(r *fastglue.Request) error {
+ 	app, user, term, err := searchTerm(r, true)
+ 	if err != nil {
+@@ -134,15 +216,22 @@ func searchInputs(r *fastglue.Request, allowTicketNumber bool) (*App, amodels.Us
+ func searchTerm(r *fastglue.Request, allowTicketNumber bool) (*App, amodels.User, string, error) {
+ 	app := r.Context.(*App)
+ 	user, _ := r.RequestCtx.UserValue("user").(amodels.User)
+-	term := string(r.RequestCtx.QueryArgs().Peek("query"))
++	term, err := parseSearchTerm(app, string(r.RequestCtx.QueryArgs().Peek("query")), allowTicketNumber)
++	if err != nil {
++		return app, user, "", err
++	}
++	return app, user, term, nil
++}
++
++func parseSearchTerm(app *App, term string, allowTicketNumber bool) (string, error) {
+ 	// Kuraka: Exact ticket searches also work for one- and two-digit references.
+ 	if ticket := strings.TrimPrefix(strings.TrimSpace(term), "#"); allowTicketNumber && isTicketNumber(ticket) {
+-		return app, user, ticket, nil
++		return ticket, nil
+ 	}
+ 	if len(term) < minSearchQueryLength {
+-		return app, user, "", envelope.NewError(envelope.InputError, app.i18n.Ts("search.minQueryLength", "length", fmt.Sprintf("%d", minSearchQueryLength)), nil)
++		return "", envelope.NewError(envelope.InputError, app.i18n.Ts("search.minQueryLength", "length", fmt.Sprintf("%d", minSearchQueryLength)), nil)
+ 	}
+-	return app, user, term, nil
++	return term, nil
+ }
+ 
+ func isTicketNumber(value string) bool {
+@@ -176,5 +265,6 @@ func readScope(app *App, agentID int) (smodels.ReadScope, error) {
+ 		ReadTeamAll:    slices.Contains(agent.Permissions, authzmodels.PermConversationsReadTeamAll),
+ 		ReadTeamInbox:  slices.Contains(agent.Permissions, authzmodels.PermConversationsReadTeamInbox),
+ 		ReadUnassigned: slices.Contains(agent.Permissions, authzmodels.PermConversationsReadUnassigned),
++		ReadMessages:   slices.Contains(agent.Permissions, authzmodels.PermMessagesRead),
+ 	}, nil
+ }
+diff --git a/cmd/whatsapp_webhook.go b/cmd/whatsapp_webhook.go
+index e2f5bbe7..ce865bf1 100644
+--- a/cmd/whatsapp_webhook.go
++++ b/cmd/whatsapp_webhook.go
+@@ -238,7 +238,7 @@ func ingestWhatsAppMessage(ctx context.Context, app *App, inboxID int, m whatsap
+ 	defer lockWhatsAppConversation(contactID, inboxID)()
+ 
+ 	isNewConversation := false
+-	conversationID, conversationUUID, err := app.conversation.GetLatestOpenConversationForContact(contactID, inboxID)
++	conversationID, conversationUUID, err := app.conversation.GetLatestOpenConversationForContact(contactID, inboxID, true)
+ 	if errors.Is(err, sql.ErrNoRows) && inbRec.ReopenWindowHours > 0 {
+ 		// Reuse a recently-resolved conversation. The message insert hook reopens it.
+ 		conversationID, conversationUUID, err = app.conversation.GetReopenableConversationForContact(contactID, inboxID, inbRec.ReopenWindowHours)
+diff --git a/cmd/widget_transcript.go b/cmd/widget_transcript.go
+index 5cc2842b..130ea602 100644
+--- a/cmd/widget_transcript.go
++++ b/cmd/widget_transcript.go
+@@ -28,7 +28,7 @@ func handleWidgetTranscript(r *fastglue.Request) error {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+ 	private := false
+-	messages, err := app.conversation.GetAllConversationMessages(uuid, &private, []string{cmodels.MessageIncoming, cmodels.MessageOutgoing}, maxTranscriptDownloadMessages)
++	messages, err := app.conversation.GetAllConversationMessages(uuid, &private, []string{cmodels.MessageIncoming, cmodels.MessageOutgoing}, maxTranscriptDownloadMessages, true)
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+diff --git a/i18n/en-US.json b/i18n/en-US.json
+index bb0bdbfe..7a6dda0f 100644
+--- a/i18n/en-US.json
++++ b/i18n/en-US.json
+@@ -780,6 +780,16 @@
+   "contextLink.tokenExpiryHelp": "The external app should reject tokens older than this. Included as 'exp' (expiry timestamp) inside the encrypted token.",
+   "contextLink.urlTemplate": "URL template",
+   "contextLink.urlTemplateHelp": "{'{{token}}'} is a base64-encoded AES-256-GCM encrypted blob containing all contact and agent fields (requires secret). Individual variables like {'{{email}}'}, {'{{phone}}'}, {'{{external_user_id}}'}, {'{{contact_id}}'}, {'{{first_name}}'}, {'{{last_name}}'}, {'{{conversation_uuid}}'} are passed as plain text.",
++  "conversation.merge.invalidConversations": "Select at least one secondary conversation. Each conversation must be valid and different.",
++  "conversation.merge.invalidChannel": "Select an inbox from the conversations in the merge.",
++  "conversation.merge.alreadyMerged": "A secondary conversation cannot be merged again.",
++  "conversation.merge.notMergedHere": "The conversation is not merged into this primary.",
++  "conversation.merge.notFound": "Conversation not found.",
++  "conversation.merge.merged": "{secondary} merged into {primary} by {agent}",
++  "conversation.merge.unmerged": "{secondary} unmerged from {primary} by {agent}",
++  "conversation.merge.replyOnPrimary": "Open the primary conversation to reply.",
++  "conversation.merge.mergedIntoReply": "This conversation was merged into #{primary}; reply from #{primary}",
++  "conversation.merge.replyChannelChanged": "The reply channel changed. Try again.",
+   "conversation.activity.hide": "Hide activity events",
+   "conversation.activity.show": "Show {count} activity event | Show {count} activity events",
+   "conversation.agentAssigned": "Agent assigned",
+diff --git a/i18n/es-ES.json b/i18n/es-ES.json
+index 37dd0b47..31107e38 100644
+--- a/i18n/es-ES.json
++++ b/i18n/es-ES.json
+@@ -474,6 +474,16 @@
+   "contextLink.tokenExpiryHelp": "La aplicación externa debe rechazar los tokens más antiguos que este. Se incluye como «exp» (marca de tiempo de caducidad) dentro del token cifrado.",
+   "contextLink.urlTemplate": "Plantilla de URL",
+   "contextLink.urlTemplateHelp": "{'{{token}}'} es un blob cifrado con AES-256-GCM codificado en base64 que contiene todos los campos del contacto y del agente (requiere secreto). Las variables individuales como {'{{email}}'}, {'{{phone}}'}, {'{{external_user_id}}'}, {'{{contact_id}}'}, {'{{first_name}}'}, {'{{last_name}}'}, {'{{conversation_uuid}}'} se pasan como texto plano.",
++  "conversation.merge.invalidConversations": "Selecciona al menos una conversación secundaria. Cada conversación debe ser válida y diferente.",
++  "conversation.merge.invalidChannel": "Selecciona una bandeja de las conversaciones que vas a unir.",
++  "conversation.merge.alreadyMerged": "No puedes volver a unir una conversación secundaria.",
++  "conversation.merge.notMergedHere": "La conversación no está unida a esta conversación principal.",
++  "conversation.merge.notFound": "No se encontró la conversación.",
++  "conversation.merge.merged": "{agent} unió {secondary} a {primary}",
++  "conversation.merge.unmerged": "{agent} separó {secondary} de {primary}",
++  "conversation.merge.replyOnPrimary": "Abre la conversación principal para responder.",
++  "conversation.merge.mergedIntoReply": "Esta conversación fue unida a #{primary}; responde desde #{primary}",
++  "conversation.merge.replyChannelChanged": "El canal de respuesta cambió. Intenta de nuevo.",
+   "conversation.activity.hide": "Ocultar eventos de actividad",
+   "conversation.activity.show": "Mostrar {count} evento de actividad | Mostrar {count} eventos de actividad",
+   "conversation.agentAssigned": "Agente asignado",
+diff --git a/internal/aiagent/worker.go b/internal/aiagent/worker.go
+index 9e685281..7846f912 100644
+--- a/internal/aiagent/worker.go
++++ b/internal/aiagent/worker.go
+@@ -205,7 +205,9 @@ func (m *Manager) handle(ctx context.Context, convID int) {
+ 		m.lo.Error("error fetching conversation for ai agent", "conversation_id", convID, "error", err)
+ 		return
+ 	}
+-	if !conv.AssignedUserID.Valid {
++	if !conv.AssignedUserID.Valid || conv.MergedIntoUUID.Valid ||
++		(conv.ReplyConversationUUID != "" && conv.ReplyConversationUUID != conv.UUID) {
++		// This worker's history, verification and tools are scoped to its own case.
+ 		return
+ 	}
+ 	assistant, err := m.GetAssistantByUserID(int(conv.AssignedUserID.Int))
+@@ -458,7 +460,7 @@ func (m *Manager) postReply(conv cmodels.Conversation, assistant models.Assistan
+ 	meta["ai_assistant_id"] = assistant.ID
+ 	articleIDs, _ := meta["ai_article_ids"].([]int)
+ 	content := articleCitationHTML(text, articleIDs)
+-	if _, err := m.convo.QueueReply(nil, conv.InboxID, assistant.UserID, conv.ContactID, conv.UUID, content, to, nil, nil, "" /** sendFrom **/, meta, false /** addSignature **/); err != nil {
++	if _, err := m.convo.QueueReply(nil, assistant.UserID, conv.UUID, conv.UUID, content, to, nil, nil, "" /** sendFrom **/, meta, false /** addSignature **/); err != nil {
+ 		m.lo.Error("error sending assistant reply", "conversation_uuid", conv.UUID, "error", err)
+ 		return err
+ 	}
+diff --git a/internal/automation/evaluator.go b/internal/automation/evaluator.go
+index e14fc624..778150fe 100644
+--- a/internal/automation/evaluator.go
++++ b/internal/automation/evaluator.go
+@@ -13,6 +13,9 @@ import (
+ 
+ // evalConversationRules evaluates a list of rules against a given conversation.
+ func (e *Engine) evalConversationRules(rules []models.Rule, conversation cmodels.Conversation, previousValues map[string]string, actor umodels.User) {
++	if conversation.MergedIntoUUID.Valid {
++		return
++	}
+ 	actorID := -1
+ 	for _, rule := range rules {
+ 		if usesActor(rule) {
+diff --git a/internal/conversation/conversation.go b/internal/conversation/conversation.go
+index 7dc1adad..87c53b2a 100644
+--- a/internal/conversation/conversation.go
++++ b/internal/conversation/conversation.go
+@@ -1701,6 +1701,9 @@ func (m *Manager) unassignIfStillOpen(uuid string, userID int, actor umodels.Use
+ 
+ // ApplySLA applies the SLA policy to a conversation.
+ func (m *Manager) ApplySLA(conversation models.Conversation, policyID int, actor umodels.User) error {
++	if conversation.MergedIntoUUID.Valid {
++		return nil
++	}
+ 	policy, err := m.slaStore.ApplySLA(conversation.CreatedAt, conversation.ID, conversation.AssignedTeamID.Int, policyID)
+ 	if err != nil {
+ 		m.lo.Error("error applying SLA to conversation", "conversation_id", conversation.ID, "policy_id", policyID, "error", err)
+@@ -1726,6 +1729,14 @@ func (m *Manager) ApplySLA(conversation models.Conversation, policyID int, actor
+ // ApplyAction applies an action to a conversation, this can be called from multiple packages across the app to perform actions on conversations.
+ // all actions are executed on behalf of the provided user if the user is not provided, system user is used.
+ func (m *Manager) ApplyAction(action amodels.RuleAction, conv models.Conversation, user umodels.User) error {
++	// A queued rule may predate the merge.
++	var merged bool
++	if err := m.db.Get(&merged, "SELECT merged_into_id IS NOT NULL FROM conversations WHERE uuid = $1", conv.UUID); err != nil {
++		return err
++	}
++	if merged {
++		return nil
++	}
+ 	// CSAT and unassign have no value; notify carries its data in dedicated fields.
+ 	if len(action.Value) == 0 && action.Type != amodels.ActionSendCSAT && action.Type != amodels.ActionNotify && action.Type != amodels.ActionUnassignUser {
+ 		m.lo.Warn("empty value for action", "type", action.Type, "conversation_uuid", conv.UUID)
+@@ -1782,7 +1793,7 @@ func (m *Manager) ApplyAction(action amodels.RuleAction, conv models.Conversatio
+ 	case amodels.ActionReply:
+ 		// Automated replies always go to the contact only. CCs from the
+ 		// conversation history are deliberately not carried forward.
+-		if conv.InboxChannel == inbox.ChannelEmail && conv.Contact.Email.String == "" {
++		if conv.ReplyInboxChannel == inbox.ChannelEmail && conv.ReplyContactID == conv.ContactID && conv.Contact.Email.String == "" {
+ 			return fmt.Errorf("auto-reply skipped: contact has no email for conversation: %s", conv.UUID)
+ 		}
+ 		var to []string
+@@ -1791,11 +1802,10 @@ func (m *Manager) ApplyAction(action amodels.RuleAction, conv models.Conversatio
+ 		}
+ 		_, err := m.QueueReply(
+ 			[]mmodels.Media{},
+-			conv.InboxID,
+ 			user.ID,
+-			conv.ContactID,
+ 			conv.UUID,
+-			m.RenderStaffTemplate(conv.UUID, user.ID, action.Value[0]),
++			conv.ReplyConversationUUID,
++			m.RenderStaffTemplate(conv.ReplyConversationUUID, user.ID, action.Value[0]),
+ 			to,
+ 			nil,
+ 			nil,
+@@ -2041,13 +2051,24 @@ func (m *Manager) afterAssigneeRemoved(uuid, typ string, actor umodels.User, pre
+ 
+ // SendCSATReply sends a CSAT reply message to a conversation. No-op if one was already sent.
+ func (m *Manager) SendCSATReply(actorUserID int, conversation models.Conversation) error {
+-	inb, err := m.inboxStore.GetDBRecord(conversation.InboxID)
++	if conversation.MergedIntoUUID.Valid {
++		return nil
++	}
++	route := conversation
++	if conversation.ReplyConversationUUID != "" && conversation.ReplyConversationUUID != conversation.UUID {
++		var err error
++		route, err = m.GetConversation(0, conversation.ReplyConversationUUID, "")
++		if err != nil {
++			return err
++		}
++	}
++	inb, err := m.inboxStore.GetDBRecord(route.InboxID)
+ 	if err != nil {
+ 		m.lo.Error("error fetching inbox for CSAT", "conversation_uuid", conversation.UUID, "error", err)
+ 		return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+ 	}
+ 	isEmail := inb.Channel == inbox.ChannelEmail
+-	if isEmail && conversation.Contact.Email.String == "" {
++	if isEmail && route.Contact.Email.String == "" {
+ 		m.lo.Info("CSAT reply skipped: contact has no email for conversation: %s", "conversation_uuid", conversation.UUID)
+ 		return nil
+ 	}
+@@ -2064,7 +2085,7 @@ func (m *Manager) SendCSATReply(actorUserID int, conversation models.Conversatio
+ 		if err != nil {
+ 			return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+ 		}
+-		return m.sendWhatsAppCSAT(actorUserID, conversation, csatResp.UUID, m.csatStore.MakePublicURL(appRootURL, csatResp.UUID))
++		return m.sendWhatsAppCSAT(actorUserID, conversation, route, csatResp.UUID, m.csatStore.MakePublicURL(appRootURL, csatResp.UUID))
+ 	}
+ 
+ 	meta := map[string]any{
+@@ -2082,7 +2103,7 @@ func (m *Manager) SendCSATReply(actorUserID int, conversation models.Conversatio
+ 		if err != nil {
+ 			return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+ 		}
+-		data, err := m.BuildTemplateData(conversation.UUID, actorUserID)
++		data, err := m.BuildTemplateData(route.UUID, actorUserID)
+ 		if err != nil {
+ 			m.lo.Error("error building CSAT template data", "conversation_uuid", conversation.UUID, "error", err)
+ 			return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+@@ -2094,13 +2115,13 @@ func (m *Manager) SendCSATReply(actorUserID int, conversation models.Conversatio
+ 			m.lo.Error("error rendering CSAT template", "conversation_uuid", conversation.UUID, "error", err)
+ 			return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+ 		}
+-		to = []string{conversation.Contact.Email.String}
++		to = []string{route.Contact.Email.String}
+ 	} else {
+ 		// The widget renders the rating form from the meta, the text is what the agent view shows.
+ 		message = m.i18n.T("globals.messages.pleaseRateConversation")
+ 	}
+ 
+-	if _, err := m.QueueReply(nil /**media**/, conversation.InboxID, actorUserID, conversation.ContactID, conversation.UUID, message, to, nil, nil, "" /** sendFrom **/, meta, false /** addSignature **/); err != nil {
++	if _, err := m.QueueReply(nil /**media**/, actorUserID, conversation.UUID, route.UUID, message, to, nil, nil, "" /** sendFrom **/, meta, false /** addSignature **/); err != nil {
+ 		m.lo.Error("error sending CSAT reply", "conversation_uuid", conversation.UUID, "error", err)
+ 		return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+ 	}
+@@ -2340,7 +2361,7 @@ func (m *Manager) BuildWidgetConversationResponse(conversation models.Conversati
+ 	if includeMessages {
+ 		private := false
+ 		// Fetch last 400 messages.
+-		messages, _, err := m.GetConversationMessages(conversation.UUID, 1, 400, &private, []string{models.MessageIncoming, models.MessageOutgoing})
++		messages, _, err := m.getConversationMessages(conversation.UUID, 1, 400, &private, []string{models.MessageIncoming, models.MessageOutgoing}, false, "widget")
+ 		if err != nil {
+ 			m.lo.Error("error fetching conversation messages", "conversation_uuid", conversation.UUID, "error", err)
+ 			return resp, envelope.NewError(envelope.GeneralError, "Error fetching messages", nil)
+@@ -2372,7 +2393,7 @@ func (m *Manager) BuildWidgetConversationResponse(conversation models.Conversati
+ 				Content:          msg.Content,
+ 				TextContent:      msg.TextContent,
+ 				ContentType:      msg.ContentType,
+-				ConversationUUID: msg.ConversationUUID,
++				ConversationUUID: conversation.UUID,
+ 				Meta:             msg.Meta,
+ 				Author:           author,
+ 				Attachments:      attachments,
+diff --git a/internal/conversation/merge.go b/internal/conversation/merge.go
+new file mode 100644
+index 00000000..2021193f
+--- /dev/null
++++ b/internal/conversation/merge.go
+@@ -0,0 +1,294 @@
++package conversation
++
++import (
++	"slices"
++
++	"github.com/abhinavxd/libredesk/internal/authz"
++	"github.com/abhinavxd/libredesk/internal/envelope"
++	umodels "github.com/abhinavxd/libredesk/internal/user/models"
++	wsmodels "github.com/abhinavxd/libredesk/internal/ws/models"
++	"github.com/google/uuid"
++	"github.com/jmoiron/sqlx"
++	"github.com/lib/pq"
++	"github.com/volatiletech/null/v9"
++)
++
++type mergeConversation struct {
++	ID              int      `db:"id"`
++	UUID            string   `db:"uuid"`
++	ReferenceNumber string   `db:"reference_number"`
++	InboxID         int      `db:"inbox_id"`
++	AssignedUserID  null.Int `db:"assigned_user_id"`
++	AssignedTeamID  null.Int `db:"assigned_team_id"`
++	MergedIntoID    null.Int `db:"merged_into_id"`
++}
++
++func (m *Manager) MergeConversations(primaryUUID string, secondaryUUIDs []string, channelInboxID int, actor umodels.User) error {
++	primaryUUID, secondaryUUIDs, err := m.validateMergeUUIDs(primaryUUID, secondaryUUIDs)
++	if err != nil {
++		return err
++	}
++	if channelInboxID <= 0 {
++		return m.mergeInputError("invalidChannel")
++	}
++
++	tx, rows, err := m.lockMergeConversations(primaryUUID, secondaryUUIDs, actor, true)
++	if err != nil {
++		return err
++	}
++	defer tx.Rollback()
++
++	primary := rows[primaryUUID]
++	if primary.MergedIntoID.Valid {
++		return m.mergeInputError("alreadyMerged")
++	}
++	for _, uuid := range secondaryUUIDs {
++		if rows[uuid].MergedIntoID.Valid {
++			return m.mergeInputError("alreadyMerged")
++		}
++	}
++
++	// Prefer the primary when the inbox is shared, then the first explicit
++	// secondary in request order, then the oldest matching inherited case.
++	var routeID int
++	for _, uuid := range append([]string{primaryUUID}, secondaryUUIDs...) {
++		if rows[uuid].InboxID == channelInboxID {
++			routeID = rows[uuid].ID
++			break
++		}
++	}
++	var secondaries []mergeConversation
++	for _, row := range rows {
++		if row.ID != primary.ID && row.MergedIntoID.Int != primary.ID {
++			secondaries = append(secondaries, row)
++		}
++	}
++	slices.SortFunc(secondaries, func(a, b mergeConversation) int { return a.ID - b.ID })
++	if routeID == 0 {
++		for _, row := range rows {
++			if row.InboxID == channelInboxID && (routeID == 0 || row.ID < routeID) {
++				routeID = row.ID
++			}
++		}
++		if routeID == 0 {
++			return m.mergeInputError("invalidChannel")
++		}
++	}
++
++	ids := make([]int, 0, len(secondaries))
++	for _, row := range secondaries {
++		ids = append(ids, row.ID)
++	}
++	if _, err := tx.Exec(`UPDATE conversations SET merged_into_id = $1, merged_at = NOW(), merged_by = $2,
++		reply_conversation_id = NULL, next_sla_deadline_at = NULL, updated_at = NOW()
++		WHERE id = ANY($3::bigint[])`, primary.ID, actor.ID, pq.Array(ids)); err != nil {
++		return err
++	}
++	if _, err := tx.Exec(`UPDATE conversations SET reply_conversation_id = $2, updated_at = NOW() WHERE id = $1`,
++		primary.ID, null.NewInt(routeID, routeID != primary.ID)); err != nil {
++		return err
++	}
++	if _, err := tx.Exec(`INSERT INTO conversation_tags (conversation_id, tag_id)
++		SELECT $1, tag_id FROM conversation_tags WHERE conversation_id = ANY($2::bigint[])
++		ON CONFLICT (conversation_id, tag_id) DO NOTHING`, primary.ID, pq.Array(ids)); err != nil {
++		return err
++	}
++	activities := make([]mergeActivity, 0, len(secondaries))
++	for _, row := range secondaries {
++		activities = append(activities, mergeActivity{
++			conversationID: primary.ID,
++			content: m.i18n.Ts("conversation.merge.merged",
++				"primary", "#"+primary.ReferenceNumber, "secondary", "#"+row.ReferenceNumber, "agent", actor.FullName()),
++		})
++	}
++	if err := m.insertMergeActivities(tx, activities, actor, "merged"); err != nil {
++		return err
++	}
++	if err := tx.Commit(); err != nil {
++		return err
++	}
++	m.broadcastMergeChange(primaryUUID, secondaries, true)
++	return nil
++}
++
++func (m *Manager) UnmergeConversation(primaryUUID, secondaryUUID string, actor umodels.User) error {
++	primaryUUID, secondaries, err := m.validateMergeUUIDs(primaryUUID, []string{secondaryUUID})
++	if err != nil {
++		return err
++	}
++	secondaryUUID = secondaries[0]
++	tx, rows, err := m.lockMergeConversations(primaryUUID, secondaries, actor, false)
++	if err != nil {
++		return err
++	}
++	defer tx.Rollback()
++
++	primary, secondary := rows[primaryUUID], rows[secondaryUUID]
++	if primary.MergedIntoID.Valid || secondary.MergedIntoID.Int != primary.ID {
++		return m.mergeInputError("notMergedHere")
++	}
++	if _, err := tx.Exec(`UPDATE conversations SET merged_into_id = NULL, merged_at = NULL, merged_by = NULL,
++		updated_at = NOW() WHERE id = $1`, secondary.ID); err != nil {
++		return err
++	}
++	if _, err := tx.Exec(`UPDATE conversations SET reply_conversation_id = CASE
++		WHEN reply_conversation_id = $2 OR NOT EXISTS (
++			SELECT 1 FROM conversations WHERE merged_into_id = $1
++		) THEN NULL ELSE reply_conversation_id END, updated_at = NOW() WHERE id = $1`, primary.ID, secondary.ID); err != nil {
++		return err
++	}
++	// A detached case may have supplied the primary's current preview.
++	if _, err := tx.Exec(`WITH target AS (SELECT * FROM conversations WHERE id = $1),
++		recent AS (
++			SELECT m.*, CASE WHEN COALESCE((m.meta->>'is_csat')::boolean, false) THEN $2::text
++				WHEN m.created_at = source.last_message_at THEN source.last_message ELSE m.text_content END AS preview
++			FROM conversations source JOIN conversation_messages m ON m.conversation_id = source.id
++			WHERE (source.id = $1 OR source.merged_into_id = $1) AND m.type <> 'activity'
++			  AND NOT COALESCE((m.meta->>'continuity_email')::boolean, false)
++		)
++		UPDATE conversations c SET
++			last_message = last_msg.preview, last_message_at = last_msg.created_at,
++			last_message_sender = last_msg.sender_type, last_message_sender_id = last_msg.sender_id,
++			last_interaction = interaction.preview, last_interaction_at = interaction.created_at,
++			last_interaction_sender = interaction.sender_type, last_interaction_sender_id = interaction.sender_id
++		FROM target
++		LEFT JOIN LATERAL (SELECT * FROM recent ORDER BY created_at DESC, id DESC LIMIT 1) last_msg ON true
++		LEFT JOIN LATERAL (SELECT * FROM recent WHERE NOT private ORDER BY created_at DESC, id DESC LIMIT 1) interaction ON true
++		WHERE c.id = target.id AND EXISTS (
++			SELECT 1 FROM conversation_messages WHERE conversation_id = $3
++			AND created_at IN (target.last_message_at, target.last_interaction_at)
++		)`, primary.ID, m.i18n.T("globals.messages.pleaseRateConversation"), secondary.ID); err != nil {
++		return err
++	}
++	unmergeContent := m.i18n.Ts("conversation.merge.unmerged",
++		"primary", "#"+primary.ReferenceNumber, "secondary", "#"+secondary.ReferenceNumber, "agent", actor.FullName())
++	if err := m.insertMergeActivities(tx, []mergeActivity{
++		{conversationID: primary.ID, content: unmergeContent},
++		{conversationID: secondary.ID, content: unmergeContent},
++	}, actor, "unmerged"); err != nil {
++		return err
++	}
++	if err := tx.Commit(); err != nil {
++		return err
++	}
++	m.broadcastMergeChange(primaryUUID, []mergeConversation{secondary}, false)
++	if m.slaStore != nil {
++		if err := m.slaStore.EvaluateConversationSLA(secondary.ID); err != nil {
++			m.lo.Error("error evaluating SLA after unmerge", "conversation_uuid", secondaryUUID, "error", err)
++		}
++	}
++	return nil
++}
++
++func (m *Manager) validateMergeUUIDs(primary string, secondaries []string) (string, []string, error) {
++	id, err := uuid.Parse(primary)
++	if err != nil || len(secondaries) == 0 {
++		return "", nil, m.mergeInputError("invalidConversations")
++	}
++	primary = id.String()
++	seen := map[string]bool{primary: true}
++	normalized := make([]string, 0, len(secondaries))
++	for _, value := range secondaries {
++		id, err := uuid.Parse(value)
++		if err != nil || seen[id.String()] {
++			return "", nil, m.mergeInputError("invalidConversations")
++		}
++		seen[id.String()] = true
++		normalized = append(normalized, id.String())
++	}
++	return primary, normalized, nil
++}
++
++func (m *Manager) lockMergeConversations(primary string, secondaries []string, actor umodels.User, includeChildren bool) (*sqlx.Tx, map[string]mergeConversation, error) {
++	tx, err := m.db.Beginx()
++	if err != nil {
++		return nil, nil, err
++	}
++	ok := false
++	defer func() {
++		if !ok {
++			tx.Rollback()
++		}
++	}()
++	// The advisory lock keeps simultaneous topology changes from adding children
++	// between discovering a merge group and locking its rows.
++	if _, err := tx.Exec("SELECT pg_advisory_xact_lock(1936486247, 1)"); err != nil {
++		return nil, nil, err
++	}
++	requested := append([]string{primary}, secondaries...)
++	var locked []mergeConversation
++	if err := tx.Select(&locked, `SELECT id, uuid, reference_number, inbox_id, assigned_user_id, assigned_team_id, merged_into_id
++		FROM conversations
++		WHERE uuid = ANY($1::uuid[]) OR ($2 AND merged_into_id IN (SELECT id FROM conversations WHERE uuid = ANY($1::uuid[])))
++		ORDER BY id FOR UPDATE`, pq.Array(requested), includeChildren); err != nil {
++		return nil, nil, err
++	}
++	rows := make(map[string]mergeConversation, len(locked))
++	for _, row := range locked {
++		if !authz.CanReadAssignment(actor, row.AssignedUserID, row.AssignedTeamID) {
++			return nil, nil, envelope.NewError(envelope.PermissionError, m.i18n.T("status.deniedPermission"), nil)
++		}
++		rows[row.UUID] = row
++	}
++	for _, id := range requested {
++		if _, exists := rows[id]; !exists {
++			return nil, nil, envelope.NewError(envelope.NotFoundError, m.i18n.T("conversation.merge.notFound"), nil)
++		}
++	}
++	ok = true
++	return tx, rows, nil
++}
++
++func (m *Manager) mergeInputError(key string) error {
++	return envelope.NewError(envelope.InputError, m.i18n.T("conversation.merge."+key), nil)
++}
++
++type mergeActivity struct {
++	conversationID int
++	content        string
++}
++
++func (m *Manager) insertMergeActivities(tx *sqlx.Tx, items []mergeActivity, actor umodels.User, activity string) error {
++	if len(items) == 0 {
++		return nil
++	}
++	convIDs := make([]int, len(items))
++	contents := make([]string, len(items))
++	for i, item := range items {
++		convIDs[i] = item.conversationID
++		contents[i] = item.content
++	}
++	_, err := tx.Exec(`INSERT INTO conversation_messages (conversation_id, type, status, sender_id, sender_type,
++		content, text_content, content_type, private, meta)
++		SELECT conv_id, 'activity', 'sent', $1, 'agent', content, content, 'text', true,
++			jsonb_build_object('activity_type', $2::text)
++		FROM UNNEST($3::bigint[], $4::text[]) AS t(conv_id, content)`,
++		actor.ID, "conversation_"+activity, pq.Array(convIDs), pq.Array(contents))
++	return err
++}
++
++func (m *Manager) broadcastMergeChange(primary string, secondaries []mergeConversation, merged bool) {
++	if m.wsHub == nil {
++		return
++	}
++	for _, secondary := range secondaries {
++		if merged {
++			m.broadcastToUsers(m.AuthorizedConnectedAgentIDs(secondary.AssignedUserID, secondary.AssignedTeamID), wsmodels.Message{
++				Type: wsmodels.MessageTypeConversationUpdate,
++				Data: map[string]any{"uuid": secondary.UUID, "merged_into_uuid": primary},
++			})
++			continue
++		}
++		item, err := m.GetConversationListItem(secondary.UUID)
++		if err != nil {
++			m.lo.Error("error broadcasting merge change", "conversation_uuid", secondary.UUID, "error", err)
++			continue
++		}
++		m.BroadcastNewConversation(&item)
++		m.BroadcastConversationUpdate(secondary.UUID, map[string]any{"merged_into_uuid": nil})
++	}
++	if item, err := m.GetConversationListItem(primary); err == nil {
++		m.BroadcastNewConversation(&item)
++	}
++	m.BroadcastConversationUpdate(primary, map[string]any{"merge_changed": true})
++}
+diff --git a/internal/conversation/merge_test.go b/internal/conversation/merge_test.go
+new file mode 100644
+index 00000000..3626275a
+--- /dev/null
++++ b/internal/conversation/merge_test.go
+@@ -0,0 +1,303 @@
++package conversation
++
++import (
++	"database/sql"
++	"encoding/json"
++	"strings"
++	"testing"
++	"time"
++
++	authzmodels "github.com/abhinavxd/libredesk/internal/authz/models"
++	"github.com/abhinavxd/libredesk/internal/automation"
++	"github.com/abhinavxd/libredesk/internal/conversation/models"
++	"github.com/abhinavxd/libredesk/internal/envelope"
++	"github.com/abhinavxd/libredesk/internal/inbox"
++	"github.com/abhinavxd/libredesk/internal/search"
++	smodels "github.com/abhinavxd/libredesk/internal/search/models"
++	"github.com/abhinavxd/libredesk/internal/sla"
++	"github.com/abhinavxd/libredesk/internal/testutil"
++	umodels "github.com/abhinavxd/libredesk/internal/user/models"
++	"github.com/abhinavxd/libredesk/internal/ws"
++	"github.com/google/uuid"
++	"github.com/lib/pq"
++	"github.com/stretchr/testify/require"
++	"github.com/volatiletech/null/v9"
++	"github.com/zerodha/logf"
++)
++
++type mergeUserStore struct {
++	unassignUserStore
++	identities map[int]string
++}
++
++func (s mergeUserStore) GetChannelIdentity(contactID int, _ string) (string, error) {
++	return s.identities[contactID], nil
++}
++
++func TestValidateMergeUUIDs(t *testing.T) {
++	m := Manager{i18n: testutil.NewI18n(t)}
++	primary, secondary := uuid.NewString(), uuid.NewString()
++	for _, ids := range [][]string{nil, {primary}, {secondary, strings.ToUpper(secondary)}, {"invalid"}} {
++		_, _, err := m.validateMergeUUIDs(primary, ids)
++		require.Error(t, err)
++	}
++	_, normalized, err := m.validateMergeUUIDs(primary, []string{strings.ToUpper(secondary)})
++	require.NoError(t, err)
++	require.Equal(t, []string{secondary}, normalized)
++}
++
++func TestConversationMerge(t *testing.T) {
++	db := testutil.NewDB(t, "merge")
++	logger := logf.New(logf.Opts{})
++	lang := testutil.NewI18n(t)
++	inboxes, err := inbox.New(&logger, db, lang, "0123456789abcdef0123456789abcdef")
++	require.NoError(t, err)
++	rules, err := automation.New(automation.Opts{DB: db, Lo: &logger, I18n: lang})
++	require.NoError(t, err)
++	t.Cleanup(rules.Close)
++	slas, err := sla.New(sla.Opts{DB: db, Lo: &logger, I18n: lang}, nil, nil, nil, nil, nil, nil)
++	require.NoError(t, err)
++
++	var actor umodels.User
++	actor.FirstName = "Ana"
++	actor.Permissions = pq.StringArray{authzmodels.PermConversationsRead, authzmodels.PermConversationsReadAll}
++	require.NoError(t, db.Get(&actor.ID, `INSERT INTO users (type, first_name, last_name)
++		VALUES ('agent', 'Ana', '') RETURNING id`))
++	userStore := mergeUserStore{
++		unassignUserStore: unassignUserStore{system: actor},
++		identities:        map[int]string{},
++	}
++	m, err := New(ws.NewHub(&logger, nil), lang, slas, nil, nil, inboxes,
++		userStore, nil, whatsAppReplyMedia{}, assigneeSettingsStore{},
++		nil, rules, nil, whatsAppReplyWebhook{}, nil, Opts{DB: db, Lo: &logger})
++	require.NoError(t, err)
++	lookup, err := search.New(search.Opts{DB: db, Lo: &logger, I18n: lang, FilterLocation: m.FilterLocation})
++	require.NoError(t, err)
++
++	var chat, email int
++	require.NoError(t, db.Get(&chat, `INSERT INTO inboxes (channel, name) VALUES ('livechat', 'Chat') RETURNING id`))
++	require.NoError(t, db.Get(&email, `INSERT INTO inboxes (channel, name, "from")
++		VALUES ('email', 'Email', 'support@example.test') RETURNING id`))
++	create := func(inboxID int, email, subject, status string) models.Conversation {
++		t.Helper()
++		var contactID int
++		require.NoError(t, db.Get(&contactID, `INSERT INTO users (type, first_name, last_name, email, phone_number)
++			VALUES ('contact', $1, 'Tester', $2, '15550123') RETURNING id`, subject, email))
++		var conv models.Conversation
++		require.NoError(t, db.Get(&conv, `INSERT INTO conversations (contact_id, inbox_id, subject, status_id)
++			VALUES ($1, $2, $3, (SELECT id FROM conversation_statuses WHERE name = $4))
++			RETURNING id, uuid, reference_number, contact_id, inbox_id, subject`, contactID, inboxID, subject, status))
++		return conv
++	}
++	primary := create(chat, "primary@example.test", "Primary chat", models.StatusResolved)
++	secondary := create(email, "email-contact@example.test", "Billing invoice", models.StatusResolved)
++	newPrimary := create(chat, "new@example.test", "Another chat", models.StatusOpen)
++	_, err = db.Exec(`INSERT INTO tags (name) VALUES ('urgent'), ('billing')`)
++	require.NoError(t, err)
++	_, err = db.Exec(`INSERT INTO conversation_tags (conversation_id, tag_id)
++		SELECT $1::bigint, id FROM tags WHERE name = 'urgent'
++		UNION ALL SELECT $2::bigint, id FROM tags WHERE name IN ('urgent', 'billing')`, primary.ID, secondary.ID)
++	require.NoError(t, err)
++	for i, conv := range []models.Conversation{secondary, primary} {
++		_, err := db.Exec(`INSERT INTO conversation_messages (conversation_id, type, status, sender_id,
++			sender_type, content, text_content, content_type, source_id, created_at)
++			VALUES ($1, 'incoming', 'received', $2, 'contact', $3, $3, 'text', $4, $5)`,
++			conv.ID, conv.ContactID, "Message from "+conv.Subject.String, "<"+conv.ReferenceNumber+"@example.test>", time.Unix(int64(i+1), 0))
++		require.NoError(t, err)
++	}
++
++	var noteID int
++	require.NoError(t, db.Get(&noteID, `INSERT INTO conversation_messages (conversation_id, type, status,
++		sender_id, sender_type, content, text_content, content_type, private, created_at)
++		VALUES ($1, 'outgoing', 'sent', $2, 'agent', 'Internal note', 'Internal note', 'text', true, $3)
++		RETURNING id`, secondary.ID, actor.ID, time.Unix(3, 0)))
++	_, err = db.Exec(`INSERT INTO media (store, filename, content_type, model_id, model_type, size)
++		VALUES ('fs', 'note.txt', 'text/plain', $1, 'messages', 1)`, noteID)
++	require.NoError(t, err)
++
++	require.Error(t, m.MergeConversations(primary.UUID, []string{secondary.UUID}, 99999, actor))
++	var notFound envelope.Error
++	require.ErrorAs(t, m.MergeConversations(primary.UUID, []string{uuid.NewString()}, email, actor), &notFound)
++	require.Equal(t, envelope.NotFoundError, notFound.ErrorType)
++	limited := actor
++	limited.Permissions = pq.StringArray{authzmodels.PermConversationsRead, authzmodels.PermConversationsReadAssigned}
++	require.Error(t, m.MergeConversations(primary.UUID, []string{secondary.UUID}, email, limited))
++	require.NoError(t, m.MergeConversations(primary.UUID, []string{secondary.UUID}, email, actor))
++	require.Error(t, m.MergeConversations(secondary.UUID, []string{newPrimary.UUID}, chat, actor))
++	require.Error(t, m.UnmergeConversation(newPrimary.UUID, secondary.UUID, actor))
++
++	fromRef, err := m.GetConversation(0, "", secondary.ReferenceNumber)
++	require.NoError(t, err)
++	require.Equal(t, primary.UUID, fromRef.MergedIntoUUID.String)
++	require.Equal(t, primary.ReferenceNumber, fromRef.MergedIntoReferenceNumber.String)
++	selected, err := m.GetConversation(0, primary.UUID, "")
++	require.NoError(t, err)
++	require.Equal(t, secondary.UUID, selected.ReplyConversationUUID)
++	require.Equal(t, secondary.ContactID, selected.ReplyContactID)
++	require.Equal(t, models.StatusResolved, selected.Status.String)
++	var tags []string
++	require.NoError(t, db.Select(&tags, `SELECT name FROM tags JOIN conversation_tags ON tags.id = tag_id
++		WHERE conversation_id = $1 ORDER BY name`, primary.ID))
++	require.Equal(t, []string{"billing", "urgent"}, tags)
++
++	history, _, err := m.GetAgentConversationMessages(primary.UUID, 1, 10, nil, nil)
++	require.NoError(t, err)
++	require.Len(t, history, 4)
++	require.Equal(t, "#"+secondary.ReferenceNumber+" merged into #"+primary.ReferenceNumber+" by Ana", history[0].Content)
++	require.True(t, history[1].Private)
++	require.Len(t, history[1].Attachments, 1)
++	require.Equal(t, "note.txt", history[1].Attachments[0].Name)
++	require.Equal(t, primary.UUID, history[2].SourceConversationUUID)
++	require.Equal(t, secondary.UUID, history[3].SourceConversationUUID)
++	require.Equal(t, secondary.ReferenceNumber, history[3].SourceConversationReferenceNumber)
++	require.Equal(t, email, history[3].SourceInboxID)
++	require.Equal(t, inbox.ChannelEmail, history[3].SourceInboxChannel)
++
++	rows, err := m.GetConversations(actor.ID, actor.ID, nil, []string{models.AllConversations},
++		"DESC", "conversations.last_message_at", "[]", 1, 20)
++	require.NoError(t, err)
++	require.Len(t, rows, 2)
++	require.NotContains(t, []string{rows[0].UUID, rows[1].UUID}, secondary.UUID)
++
++	scope := smodels.ReadScope{UserID: actor.ID, Read: true, ReadAll: true, ReadMessages: true}
++	for _, term := range []string{"#" + secondary.ReferenceNumber, secondary.UUID,
++		"https://desk.example.test/inboxes/all/conversation/" + secondary.ReferenceNumber + "?scrollTo=message",
++		"Billing invoice", "email-contact@example.test", "Message from Billing invoice"} {
++		found, err := lookup.ConversationFirstPage(term, scope, 10)
++		require.NoError(t, err, term)
++		require.Len(t, found, 1, term)
++		require.Equal(t, primary.UUID, found[0].UUID, term)
++	}
++
++	id, _, err := m.GetLatestOpenConversationForContact(secondary.ContactID, email, true)
++	require.NoError(t, err)
++	require.Equal(t, secondary.ID, id)
++	_, _, err = m.GetLatestOpenConversationForContact(secondary.ContactID, email, false)
++	require.ErrorIs(t, err, sql.ErrNoRows)
++	inbound, err := m.ProcessIncomingWhatsAppMessage(models.Message{
++		ConversationID: secondary.ID, ConversationUUID: secondary.UUID, SenderID: secondary.ContactID,
++		SenderType: models.SenderTypeContact, Type: models.MessageIncoming, Status: models.MessageStatusReceived,
++		Content: "New inbound on secondary", SourceID: null.StringFrom("<new-inbound@example.test>"),
++	}, false, time.Now())
++	require.NoError(t, err)
++	require.Equal(t, secondary.ID, inbound.ConversationID)
++	selected, err = m.GetConversation(0, primary.UUID, "")
++	require.NoError(t, err)
++	require.Equal(t, models.StatusOpen, selected.Status.String)
++	var lastInteraction string
++	require.NoError(t, db.Get(&lastInteraction, "SELECT last_interaction FROM conversations WHERE id = $1", primary.ID))
++	require.Equal(t, "New inbound on secondary", lastInteraction)
++	widget, err := m.GetChatConversation(primary.UUID)
++	require.NoError(t, err)
++	require.NotEqual(t, lastInteraction, widget.LastChatMessage.Content)
++	fromRef, err = m.GetConversation(0, secondary.UUID, "")
++	require.NoError(t, err)
++	require.Equal(t, models.StatusResolved, fromRef.Status.String)
++
++	reply, err := m.QueueReply(nil, actor.ID, primary.UUID, secondary.UUID, "Reply", []string{"primary@example.test"},
++		[]string{"cc@example.test"}, nil, "", map[string]any{}, false)
++	require.NoError(t, err)
++	require.Equal(t, primary.UUID, reply.ConversationUUID)
++	var pending []models.Message
++	require.NoError(t, m.q.GetOutgoingPendingMessages.Select(&pending, pq.Array([]int{})))
++	require.Len(t, pending, 1)
++	require.Equal(t, email, pending[0].InboxID)
++	require.Equal(t, secondary.ContactID, pending[0].MessageReceiverID)
++	require.Equal(t, pq.StringArray{"email-contact@example.test"}, pending[0].To)
++	require.Empty(t, pending[0].CC)
++	require.Equal(t, secondary.UUID, pending[0].SourceConversationUUID)
++	_, inReplyTo := m.BuildEmailThreadingHeaders(secondary.ID, pending[0].SourceID.String)
++	require.Equal(t, "<new-inbound@example.test>", inReplyTo)
++	threadID, err := m.messageExistsBySourceID([]string{pending[0].SourceID.String})
++	require.NoError(t, err)
++	require.Equal(t, secondary.ID, threadID)
++
++	require.NoError(t, m.MergeConversations(newPrimary.UUID, []string{primary.UUID}, email, actor))
++	fromRef, err = m.GetConversation(0, secondary.UUID, "")
++	require.NoError(t, err)
++	require.Equal(t, newPrimary.UUID, fromRef.MergedIntoUUID.String)
++	next, err := m.GetConversation(0, newPrimary.UUID, "")
++	require.NoError(t, err)
++	var children []map[string]any
++	require.NoError(t, json.Unmarshal(next.MergedConversations, &children))
++	require.Len(t, children, 2)
++	require.Equal(t, secondary.UUID, next.ReplyConversationUUID)
++
++	require.NoError(t, m.UnmergeConversation(newPrimary.UUID, secondary.UUID, actor))
++	next, err = m.GetConversation(0, newPrimary.UUID, "")
++	require.NoError(t, err)
++	require.Equal(t, newPrimary.UUID, next.ReplyConversationUUID)
++	restored, err := m.GetConversation(0, secondary.UUID, "")
++	require.NoError(t, err)
++	require.False(t, restored.MergedIntoUUID.Valid)
++	require.Equal(t, secondary.UUID, restored.ReplyConversationUUID)
++	require.Equal(t, models.StatusResolved, restored.Status.String)
++	restoredMessages, _, err := m.GetAgentConversationMessages(secondary.UUID, 1, 10, nil, nil)
++	require.NoError(t, err)
++	require.Len(t, restoredMessages, 4)
++	require.Equal(t, models.MessageActivity, restoredMessages[0].Type)
++	require.Equal(t, inbound.UUID, restoredMessages[1].UUID)
++	require.NoError(t, m.q.GetOutgoingPendingMessages.Select(&pending, pq.Array([]int{})))
++	require.Len(t, pending, 1)
++	require.Equal(t, secondary.UUID, pending[0].SourceConversationUUID)
++
++	// Choosing the primary's own inbox stores NULL reply_conversation_id and preserves to/cc/bcc.
++	emailPrimary := create(email, "own-primary@example.test", "Own email primary", models.StatusOpen)
++	chatSecondary := create(chat, "own-secondary@example.test", "Own chat secondary", models.StatusOpen)
++	require.NoError(t, m.MergeConversations(emailPrimary.UUID, []string{chatSecondary.UUID}, email, actor))
++	var replyConvID sql.NullInt64
++	require.NoError(t, db.Get(&replyConvID, `SELECT reply_conversation_id FROM conversations WHERE id = $1`, emailPrimary.ID))
++	require.False(t, replyConvID.Valid)
++	ownReply, err := m.QueueReply(nil, actor.ID, emailPrimary.UUID, emailPrimary.UUID, "Own reply",
++		[]string{"custom@example.test"}, []string{"cc@example.test"}, []string{"bcc@example.test"}, "", map[string]any{}, false)
++	require.NoError(t, err)
++	require.False(t, ownReply.ReplyConversationID.Valid)
++	require.NoError(t, m.q.GetOutgoingPendingMessages.Select(&pending, pq.Array([]int{})))
++	var ownPending models.Message
++	for _, p := range pending {
++		if p.UUID == ownReply.UUID {
++			ownPending = p
++			break
++		}
++	}
++	require.Equal(t, pq.StringArray{"custom@example.test"}, ownPending.To)
++	require.Equal(t, pq.StringArray{"cc@example.test"}, ownPending.CC)
++	require.Equal(t, pq.StringArray{"bcc@example.test"}, ownPending.BCC)
++
++	// Outbound routing through a Meta conversation's channel identity.
++	var metaInbox int
++	require.NoError(t, db.Get(&metaInbox, `INSERT INTO inboxes (channel, name) VALUES ('messenger', 'Messenger') RETURNING id`))
++	metaSecondary := create(metaInbox, "meta@example.test", "Meta case", models.StatusOpen)
++	userStore.identities[metaSecondary.ContactID] = "psid-999"
++	require.NoError(t, m.MergeConversations(emailPrimary.UUID, []string{metaSecondary.UUID}, metaInbox, actor))
++	metaReply, err := m.QueueReply(nil, actor.ID, emailPrimary.UUID, metaSecondary.UUID, "Meta reply",
++		nil, nil, nil, "", map[string]any{}, false)
++	require.NoError(t, err)
++	require.NoError(t, m.q.GetOutgoingPendingMessages.Select(&pending, pq.Array([]int{})))
++	var metaPending models.Message
++	for _, p := range pending {
++		if p.UUID == metaReply.UUID {
++			metaPending = p
++			break
++		}
++	}
++	require.Equal(t, metaInbox, metaPending.InboxID)
++	require.Equal(t, metaSecondary.ContactID, metaPending.MessageReceiverID)
++	require.Equal(t, metaSecondary.UUID, metaPending.SourceConversationUUID)
++	var metaPayload map[string]any
++	require.NoError(t, json.Unmarshal(metaPending.Meta, &metaPayload))
++	require.Equal(t, map[string]any{"recipient_id": "psid-999"}, metaPayload["meta"])
++
++	// SLA and CSAT are skipped on secondaries.
++	var slaID int
++	require.NoError(t, db.Get(&slaID, `INSERT INTO slas (name, description, first_response_time, next_response_time, resolution_time)
++		VALUES ('Standard', '', 60, 60, 120) RETURNING id`))
++	require.NoError(t, m.ApplySLA(metaSecondary, slaID, actor))
++	var slaCount int
++	require.NoError(t, db.Get(&slaCount, `SELECT COUNT(*) FROM applied_slas WHERE conversation_id = $1`, metaSecondary.ID))
++	require.Zero(t, slaCount)
++	require.NoError(t, m.SendCSATReply(metaSecondary.ID, metaSecondary))
++	var csatCount int
++	require.NoError(t, db.Get(&csatCount, `SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = $1 AND COALESCE((meta->>'is_csat')::boolean, false)`, metaSecondary.ID))
++	require.Zero(t, csatCount)
++}
+diff --git a/internal/conversation/message.go b/internal/conversation/message.go
+index 4e2d53f1..c2882f7b 100644
+--- a/internal/conversation/message.go
++++ b/internal/conversation/message.go
+@@ -165,7 +165,7 @@ func (m *Manager) MessageSenderWorker(ctx context.Context) {
+ // GetAIConversationMessages excludes private messages, surveys and continuity emails before counting and pagination.
+ func (m *Manager) GetAIConversationMessages(conversationUUID string, page, pageSize int) ([]models.Message, int, error) {
+ 	private := false
+-	return m.getConversationMessages(conversationUUID, page, pageSize, &private, []string{models.MessageIncoming, models.MessageOutgoing}, true /** excludeCSAT **/)
++	return m.getConversationMessages(conversationUUID, page, pageSize, &private, []string{models.MessageIncoming, models.MessageOutgoing}, true /** excludeCSAT **/, "conversation")
+ }
+ 
+ // sendOutgoingMessage sends an outgoing message.
+@@ -200,8 +200,15 @@ func (m *Manager) sendOutgoingMessage(message models.Message) {
+ 		return
+ 	}
+ 
+-	// Convert to OutboundMessage for transport
++	// Keep storage and delivery identities separate, including when retrying a queued reply.
+ 	outbound := message.ToOutbound()
++	if message.SourceConversationUUID != "" {
++		outbound.ConversationUUID = message.SourceConversationUUID
++	}
++	threadID := message.ConversationID
++	if message.ReplyConversationID.Valid {
++		threadID = message.ReplyConversationID.Int
++	}
+ 
+ 	if inb.Channel() == inbox.ChannelEmail {
+ 		// Inbox logos are public assets, so email clients need an absolute URL.
+@@ -220,7 +227,7 @@ func (m *Manager) sendOutgoingMessage(message models.Message) {
+ 		if selected == "" {
+ 			selected = inboxRecord.From
+ 		}
+-		selected, err = m.resolveSendFrom(message.ConversationUUID, inboxRecord, selected)
++		selected, err = m.resolveSendFrom(outbound.ConversationUUID, inboxRecord, selected)
+ 		if handleError(err, "invalid email sender") {
+ 			return
+ 		}
+@@ -236,7 +243,7 @@ func (m *Manager) sendOutgoingMessage(message models.Message) {
+ 		}
+ 
+ 		// Set "In-Reply-To" and "References" headers for email threading.
+-		outbound.References, outbound.InReplyTo = m.BuildEmailThreadingHeaders(message.ConversationID, outbound.SourceID)
++		outbound.References, outbound.InReplyTo = m.BuildEmailThreadingHeaders(threadID, outbound.SourceID)
+ 	}
+ 
+ 	// Send message
+@@ -270,6 +277,9 @@ func (m *Manager) sendOutgoingMessage(message models.Message) {
+ 			return
+ 		}
+ 
++		if conversation.MergedIntoUUID.Valid {
++			return
++		}
+ 		now := time.Now()
+ 		nowStr := now.Format(time.RFC3339)
+ 		wsData := map[string]any{"last_reply_at": nowStr, "waiting_since": nil}
+@@ -326,7 +336,11 @@ func (m *Manager) BuildTemplateData(conversationUUID string, senderID int) (map[
+ func (m *Manager) RenderMessageInTemplate(channel string, message *models.Message) error {
+ 	switch channel {
+ 	case inbox.ChannelEmail:
+-		data, err := m.BuildTemplateData(message.ConversationUUID, message.SenderID)
++		conversationUUID, conversationID := message.ConversationUUID, message.ConversationID
++		if message.ReplyConversationID.Valid {
++			conversationUUID, conversationID = message.SourceConversationUUID, message.ReplyConversationID.Int
++		}
++		data, err := m.BuildTemplateData(conversationUUID, message.SenderID)
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -334,7 +348,7 @@ func (m *Manager) RenderMessageInTemplate(channel string, message *models.Messag
+ 		content := m.emailTemplateContent(message, data)
+ 		isContinuity, _ := data["IsContinuityEmail"].(bool)
+ 		if !isContinuity && m.template.DefaultOutgoingEmailTemplateContains("PreviousMessages") {
+-			data["PreviousMessages"] = m.previousMessagesData(message.ConversationID, message.ID)
++			data["PreviousMessages"] = m.previousMessagesData(conversationID, message.ID)
+ 		}
+ 		message.Content, err = m.template.RenderEmailWithTemplate(data, content)
+ 		if err != nil {
+@@ -397,18 +411,27 @@ func (m *Manager) previousMessagesData(conversationID, messageID int) []previous
+ 
+ // GetConversationMessages retrieves messages for a specific conversation.
+ func (m *Manager) GetConversationMessages(conversationUUID string, page, pageSize int, private *bool, msgTypes []string) ([]models.Message, int, error) {
+-	return m.getConversationMessages(conversationUUID, page, pageSize, private, msgTypes, false /** excludeCSAT **/)
++	return m.getConversationMessages(conversationUUID, page, pageSize, private, msgTypes, false /** excludeCSAT **/, "conversation")
++}
++
++// GetAgentConversationMessages returns a paged timeline with the primary's merged conversations.
++func (m *Manager) GetAgentConversationMessages(conversationUUID string, page, pageSize int, private *bool, msgTypes []string) ([]models.Message, int, error) {
++	return m.getConversationMessages(conversationUUID, page, pageSize, private, msgTypes, false, "agent")
+ }
+ 
+ // GetAllConversationMessages returns the newest messages in a conversation in chronological order, capped at limit; a non-positive limit returns them all.
+-func (m *Manager) GetAllConversationMessages(conversationUUID string, private *bool, msgTypes []string, limit int) ([]models.Message, error) {
++func (m *Manager) GetAllConversationMessages(conversationUUID string, private *bool, msgTypes []string, limit int, forWidget bool) ([]models.Message, error) {
+ 	var all []models.Message
++	audience := "agent"
++	if forWidget {
++		audience = "widget"
++	}
+ 	pageSize := maxMessagesPerPage
+ 	if limit > 0 && limit < pageSize {
+ 		pageSize = limit
+ 	}
+ 	for page := 1; ; page++ {
+-		messages, _, err := m.GetConversationMessages(conversationUUID, page, pageSize, private, msgTypes)
++		messages, _, err := m.getConversationMessages(conversationUUID, page, pageSize, private, msgTypes, false, audience)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+@@ -520,12 +543,12 @@ func (m *Manager) UpdateConversationLastInboundAt(conversationID int, at time.Ti
+ }
+ 
+ // GetLatestOpenConversationForContact returns the most recent non-resolved conversation for a (contact, inbox) pair, or sql.ErrNoRows.
+-func (m *Manager) GetLatestOpenConversationForContact(contactID, inboxID int) (int, string, error) {
++func (m *Manager) GetLatestOpenConversationForContact(contactID, inboxID int, includeMerged bool) (int, string, error) {
+ 	var row struct {
+ 		ID   int    `db:"id"`
+ 		UUID string `db:"uuid"`
+ 	}
+-	if err := m.q.GetLatestOpenConversationByContact.Get(&row, contactID, inboxID); err != nil {
++	if err := m.q.GetLatestOpenConversationByContact.Get(&row, contactID, inboxID, includeMerged); err != nil {
+ 		if errors.Is(err, sql.ErrNoRows) {
+ 			return 0, "", err
+ 		}
+@@ -640,11 +663,35 @@ func (m *Manager) CreateContactMessage(media []mmodels.Media, contactID int, con
+ }
+ 
+ // QueueReply queues a reply message in a conversation.
+-func (m *Manager) QueueReply(media []mmodels.Media, inboxID, senderID, contactID int, conversationUUID, content string, to, cc, bcc []string, sendFrom string, metaMap map[string]interface{}, addSignature bool) (models.Message, error) {
++func (m *Manager) QueueReply(media []mmodels.Media, senderID int, conversationUUID, expectedRouteUUID, content string, to, cc, bcc []string, sendFrom string, metaMap map[string]interface{}, addSignature bool) (models.Message, error) {
+ 	var (
+ 		message = models.Message{}
+ 	)
+ 
++	var route struct {
++		ID         null.Int    `db:"id"`
++		PrimaryID  int         `db:"primary_id"`
++		UUID       string      `db:"uuid"`
++		InboxID    int         `db:"inbox_id"`
++		ContactID  int         `db:"contact_id"`
++		Email      null.String `db:"email"`
++		MergedInto null.Int    `db:"merged_into_id"`
++	}
++	err := m.db.Get(&route, `SELECT c.reply_conversation_id AS id, c.id AS primary_id, route.uuid, route.inbox_id, route.contact_id,
++		u.email, c.merged_into_id FROM conversations c
++		JOIN conversations route ON route.id = COALESCE(c.reply_conversation_id, c.id)
++		JOIN users u ON u.id = route.contact_id WHERE c.uuid = $1`, conversationUUID)
++	if err != nil {
++		return message, err
++	}
++	if route.MergedInto.Valid {
++		return message, m.mergeInputError("replyOnPrimary")
++	}
++	if expectedRouteUUID != route.UUID {
++		return message, m.mergeInputError("replyChannelChanged")
++	}
++	rerouted := route.ID.Valid && route.ID.Int != route.PrimaryID
++	inboxID, contactID := route.InboxID, route.ContactID
+ 	inboxRecord, err := m.inboxStore.GetDBRecord(inboxID)
+ 	if err != nil {
+ 		m.lo.Error("error fetching inbox record", "inbox_id", inboxID, "error", err)
+@@ -667,7 +714,14 @@ func (m *Manager) QueueReply(media []mmodels.Media, inboxID, senderID, contactID
+ 	)
+ 	switch inboxRecord.Channel {
+ 	case inbox.ChannelEmail:
+-		sendFrom, err = m.resolveSendFrom(conversationUUID, inboxRecord, sendFrom)
++		if rerouted {
++			// A merged reply uses only addresses belonging to the selected case.
++			to, cc, bcc = []string{route.Email.String}, nil, nil
++			delete(metaMap, "to")
++			delete(metaMap, "cc")
++			delete(metaMap, "bcc")
++		}
++		sendFrom, err = m.resolveSendFrom(route.UUID, inboxRecord, sendFrom)
+ 		if err != nil {
+ 			return models.Message{}, err
+ 		}
+@@ -688,14 +742,14 @@ func (m *Manager) QueueReply(media []mmodels.Media, inboxID, senderID, contactID
+ 		if len(to) == 0 {
+ 			return message, envelope.NewError(envelope.GeneralError, m.i18n.Ts("globals.messages.empty", "name", "`to`"), nil)
+ 		}
+-		sourceID, err = stringutil.GenerateEmailMessageID(conversationUUID, inboxRecord.From)
++		sourceID, err = stringutil.GenerateEmailMessageID(route.UUID, inboxRecord.From)
+ 		if err != nil {
+ 			m.lo.Error("error generating source message id", "error", err)
+ 			return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+ 		}
+ 	case inbox.ChannelMessenger, inbox.ChannelInstagram:
+ 		content += inboxSignatureSuffix(content, signature, inboxRecord.Channel)
+-		if err := m.prepareMetaOutbound(inboxRecord, conversationUUID, len(media) > 0, metaMap); err != nil {
++		if err := m.prepareMetaOutbound(inboxRecord, route.UUID, len(media) > 0, metaMap); err != nil {
+ 			return models.Message{}, err
+ 		}
+ 	case inbox.ChannelWhatsApp:
+@@ -712,7 +766,7 @@ func (m *Manager) QueueReply(media []mmodels.Media, inboxID, senderID, contactID
+ 		if len(media) > 0 || strings.TrimSpace(content) != "" {
+ 			content += inboxSignatureSuffix(content, signature, inboxRecord.Channel)
+ 		}
+-		rendered, err := m.prepareWhatsAppOutbound(inboxRecord, conversationUUID, content, len(media) > 0, metaMap)
++		rendered, err := m.prepareWhatsAppOutbound(inboxRecord, route.UUID, content, len(media) > 0, metaMap)
+ 		if err != nil {
+ 			return models.Message{}, err
+ 		}
+@@ -743,8 +797,9 @@ func (m *Manager) QueueReply(media []mmodels.Media, inboxID, senderID, contactID
+ 		Private:           false,
+ 		Media:             media,
+ 		SourceID:          null.NewString(sourceID, sourceID != ""),
+-		MessageReceiverID: contactID,
+-		Meta:              metaJSON,
++		MessageReceiverID:   contactID,
++		ReplyConversationID: null.NewInt(route.ID.Int, rerouted),
++		Meta:                metaJSON,
+ 	}
+ 	// Email signatures are added after rewriting message-owned inline images to CIDs.
+ 	if inboxRecord.Channel != inbox.ChannelEmail {
+@@ -814,8 +869,12 @@ func (m *Manager) insertMessageTx(tx *sqlx.Tx, message *models.Message, signatur
+ 		message.TextContent = stringutil.HTML2Text(message.Content)
+ 	}
+ 
++	queuedReply := message.Type == models.MessageOutgoing && message.Status == models.MessageStatusPending && !message.IsContinuityMessage()
+ 	if err := tx.Stmtx(m.q.InsertMessage).Get(message, message.Type, message.Status, message.ConversationID, message.ConversationUUID, message.Content, message.TextContent, message.SenderID, message.SenderType,
+-		message.Private, message.ContentType, message.SourceID, message.Meta); err != nil {
++		message.Private, message.ContentType, message.SourceID, message.Meta, message.ReplyConversationID, queuedReply); err != nil {
++		if queuedReply && errors.Is(err, sql.ErrNoRows) {
++			return nil, m.mergeInputError("replyChannelChanged")
++		}
+ 		m.lo.Error("error inserting message in db", "inbox_id", message.InboxID, "conversation_uuid", message.ConversationUUID, "source_id", message.SourceID.String, "error", err)
+ 		return nil, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+ 	}
+@@ -854,13 +913,16 @@ func (m *Manager) AfterMessageInsert(message *models.Message, inlineUUIDs []stri
+ 		// Update conversation last message details (also conditionally updates last_interaction if not activity/private).
+ 		m.UpdateConversationLastMessage(message.ConversationID, message.ConversationUUID, lastMessage, message.SenderType, message.Type, message.Private, message.CreatedAt, message.SenderID)
+ 
+-		var convItem *models.ConversationListItem
+-		if item, err := m.GetConversationListItem(message.ConversationUUID); err == nil {
+-			convItem = &item
++		// Realtime events point agents at the primary; the message row stays with its source.
++		if target, err := m.messageActivityConversation(message.ConversationID); err == nil {
++			if item, err := m.GetConversationListItem(target); err == nil {
++				m.BroadcastNewMessage(message, &item, lastMessage)
++			} else {
++				m.lo.Error("error fetching conversation list item for broadcast", "uuid", target, "error", err)
++			}
+ 		} else {
+-			m.lo.Error("error fetching conversation list item for broadcast", "uuid", message.ConversationUUID, "error", err)
++			m.lo.Error("error fetching conversation for broadcast", "id", message.ConversationID, "error", err)
+ 		}
+-		m.BroadcastNewMessage(message, convItem, lastMessage)
+ 	}
+ 
+ 	m.openIfWaitingOnReply(message)
+@@ -1533,7 +1595,11 @@ func (m *Manager) GetInlineMediaRefs(message *models.Message) ([]mmodels.Media,
+ 	if len(missing) == 0 {
+ 		return nil, nil
+ 	}
+-	return m.mediaStore.GetByContentIDs(missing, message.ConversationUUID)
++	conversationUUID := message.ConversationUUID
++	if message.ReplyConversationID.Valid {
++		conversationUUID = message.SourceConversationUUID
++	}
++	return m.mediaStore.GetByContentIDs(missing, conversationUUID)
+ }
+ 
+ // fetchMessageAttachments fetches attachments (also inline images) for a single message ID.
+@@ -1645,7 +1711,11 @@ func (m *Manager) uploadThumbnailForMedia(media mmodels.Media, content []byte) e
+ // for incoming messages. This allows other channels to insert messages first and then call this
+ // function to trigger the necessary hooks.
+ func (m *Manager) ProcessIncomingMessageHooks(message models.Message, isNewConversation bool) error {
+-	conversationUUID := message.ConversationUUID
++	conversationUUID, err := m.messageActivityConversation(message.ConversationID)
++	if err != nil {
++		return err
++	}
++	isNewConversation = isNewConversation && conversationUUID == message.ConversationUUID
+ 
+ 	// Start waiting since clock, cleared when agent replies.
+ 	m.StartConversationWaitingSince(conversationUUID, time.Now())
+@@ -1698,7 +1768,7 @@ func (m *Manager) ProcessIncomingMessageHooks(message models.Message, isNewConve
+ 		m.lo.Error("error fetching conversation for incoming message hooks", "conversation_uuid", conversationUUID, "error", err)
+ 	} else {
+ 		// Trigger automations on incoming message event.
+-		m.automation.EvaluateConversationUpdateRules(conversation, amodels.EventConversationMessageIncoming, previousValues, umodels.User{ID: conversation.ContactID})
++		m.automation.EvaluateConversationUpdateRules(conversation, amodels.EventConversationMessageIncoming, previousValues, umodels.User{ID: message.SenderID})
+ 
+ 		go m.NotifyNewReply(conversation, message, reopened)
+ 
+@@ -1724,6 +1794,14 @@ func (m *Manager) ProcessIncomingMessageHooks(message models.Message, isNewConve
+ 	return nil
+ }
+ 
++func (m *Manager) messageActivityConversation(messageConversationID int) (string, error) {
++	var target string
++	err := m.db.Get(&target, `SELECT COALESCE(primary_conv.uuid, source.uuid)
++		FROM conversations source LEFT JOIN conversations primary_conv ON primary_conv.id = source.merged_into_id
++		WHERE source.id = $1`, messageConversationID)
++	return target, err
++}
++
+ // broadcastMessageToWidgetClients sends a message to widget clients if the conversation belongs to a livechat inbox.
+ func (m *Manager) broadcastMessageToWidgetClients(message *models.Message) {
+ 	conversation, err := m.GetConversation(0, message.ConversationUUID, "")
+@@ -1882,7 +1960,7 @@ func (m *Manager) resolveSendFrom(conversationUUID string, inboxRecord imodels.I
+ 	return sendable[0], nil
+ }
+ 
+-func (m *Manager) getConversationMessages(conversationUUID string, page, pageSize int, private *bool, msgTypes []string, excludeCSAT bool) ([]models.Message, int, error) {
++func (m *Manager) getConversationMessages(conversationUUID string, page, pageSize int, private *bool, msgTypes []string, excludeCSAT bool, audience string) ([]models.Message, int, error) {
+ 	var (
+ 		messages = make([]models.Message, 0)
+ 		qArgs    []any
+@@ -1893,7 +1971,7 @@ func (m *Manager) getConversationMessages(conversationUUID string, page, pageSiz
+ 		typesArg = pq.StringArray(msgTypes)
+ 	}
+ 
+-	qArgs = append(qArgs, conversationUUID, private, typesArg, excludeCSAT)
++	qArgs = append(qArgs, conversationUUID, private, typesArg, excludeCSAT, audience)
+ 	query, pageSize, qArgs, err := m.generateMessagesQuery(m.q.GetMessages, qArgs, page, pageSize)
+ 	if err != nil {
+ 		m.lo.Error("error generating messages query", "error", err)
+@@ -1903,11 +1981,11 @@ func (m *Manager) getConversationMessages(conversationUUID string, page, pageSiz
+ 	tx, err := m.db.BeginTxx(context.Background(), &sql.TxOptions{
+ 		ReadOnly: true,
+ 	})
+-	defer tx.Rollback()
+ 	if err != nil {
+ 		m.lo.Error("error preparing get messages query", "error", err)
+ 		return messages, pageSize, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+ 	}
++	defer tx.Rollback()
+ 
+ 	if err := tx.Select(&messages, query, qArgs...); err != nil {
+ 		m.lo.Error("error fetching conversations", "error", err)
+diff --git a/internal/conversation/models/models.go b/internal/conversation/models/models.go
+index 19a2137c..666d06ef 100644
+--- a/internal/conversation/models/models.go
++++ b/internal/conversation/models/models.go
+@@ -127,6 +127,8 @@ type ChatMessage struct {
+ 
+ // ConversationListItem represents a conversation in list views
+ type ConversationListItem struct {
++	MergedIntoID null.Int `db:"merged_into_id" json:"-"`
++
+ 	Total                 int                     `db:"total" json:"-"`
+ 	ID                    int                     `db:"id" json:"id"`
+ 	CreatedAt             time.Time               `db:"created_at" json:"created_at"`
+@@ -184,6 +186,16 @@ type ConversationRef struct {
+ }
+ 
+ type Conversation struct {
++	MergedIntoUUID            null.String     `db:"merged_into_uuid" json:"merged_into_uuid"`
++	MergedIntoReferenceNumber null.String     `db:"merged_into_reference_number" json:"merged_into_reference_number"`
++	MergedAt                  null.Time       `db:"merged_at" json:"merged_at"`
++	MergedBy                  null.Int        `db:"merged_by" json:"merged_by"`
++	MergedConversations       json.RawMessage `db:"merged_conversations" json:"merged_conversations"`
++	ReplyConversationUUID     string          `db:"reply_conversation_uuid" json:"reply_conversation_uuid"`
++	ReplyInboxID              int             `db:"reply_inbox_id" json:"reply_inbox_id"`
++	ReplyInboxChannel         string          `db:"reply_inbox_channel" json:"reply_inbox_channel"`
++	ReplyContactID            int             `db:"reply_contact_id" json:"reply_contact_id"`
++
+ 	ID                        int                    `db:"id" json:"id"`
+ 	CreatedAt                 time.Time              `db:"created_at" json:"created_at"`
+ 	UpdatedAt                 time.Time              `db:"updated_at" json:"updated_at"`
+@@ -341,6 +353,13 @@ type NewConversationsStats struct {
+ 
+ // Message represents a message in a conversation
+ type Message struct {
++	SourceConversationUUID            string      `db:"source_conversation_uuid" json:"source_conversation_uuid"`
++	SourceConversationReferenceNumber string      `db:"source_conversation_reference_number" json:"source_conversation_reference_number"`
++	SourceInboxID                     int         `db:"source_inbox_id" json:"source_inbox_id"`
++	SourceInboxChannel                string      `db:"source_inbox_channel" json:"source_inbox_channel"`
++	ReplyConversationID               null.Int    `db:"reply_conversation_id" json:"-"`
++	MergedIntoUUID                    null.String `db:"merged_into_uuid" json:"-"`
++
+ 	UploadUserID      int                    `db:"-" json:"-"`
+ 	Total             int                    `db:"total" json:"-"`
+ 	ID                int                    `db:"id" json:"id"`
+diff --git a/internal/conversation/queries.sql b/internal/conversation/queries.sql
+index 5f45e275..19f29f6e 100644
+--- a/internal/conversation/queries.sql
++++ b/internal/conversation/queries.sql
+@@ -1,7 +1,7 @@
+ -- name: unsnooze-all
+ UPDATE conversations
+ SET snoozed_until = NULL, status_id = (SELECT id FROM conversation_statuses WHERE name = 'Open')
+-WHERE snoozed_until <= NOW()
++WHERE merged_into_id IS NULL AND snoozed_until <= NOW()
+   AND status_id = (SELECT id FROM conversation_statuses WHERE name = 'Snoozed')
+ RETURNING uuid, contact_id, inbox_id;
+ 
+@@ -18,7 +18,7 @@ JOIN LATERAL (
+     LIMIT 1
+ ) m ON TRUE
+ JOIN users sender ON sender.id = m.sender_id
+-WHERE c.inbox_id = $1
++WHERE c.merged_into_id IS NULL AND c.inbox_id = $1
+   AND i.enabled AND i.channel = 'livechat' AND i.deleted_at IS NULL
+   AND NULLIF(i.config->>'inactivity_close', '') = $3
+   AND s.name NOT IN ('Waiting', 'Snoozed', 'Resolved', 'Closed')
+@@ -106,14 +106,15 @@ SELECT
+     (
+     SELECT CASE WHEN COUNT(*) > 9 THEN 10 ELSE COUNT(*) END
+     FROM (
+-        SELECT 1 FROM conversation_messages
+-        WHERE conversation_id = conversations.id
+-        AND created_at > COALESCE(
++        SELECT 1 FROM conversation_messages cm
++        JOIN conversations source ON source.id = cm.conversation_id
++        WHERE (source.id = conversations.id OR source.merged_into_id = conversations.id)
++        AND cm.created_at > COALESCE(
+             (SELECT last_seen_at FROM conversation_last_seen
+              WHERE conversation_id = conversations.id AND user_id = $1),
+             '1970-01-01'::TIMESTAMPTZ
+         )
+-        AND (meta IS NULL OR NOT COALESCE((meta->>'continuity_email')::boolean, false))
++        AND NOT COALESCE((cm.meta->>'continuity_email')::boolean, false)
+         LIMIT 10
+     ) t
+     ) as unread_message_count,
+@@ -167,10 +168,11 @@ FROM conversations
+ LEFT JOIN users ON conversations.contact_id = users.id
+ LEFT JOIN inboxes ON conversations.inbox_id = inboxes.id
+ LEFT JOIN conversation_statuses ON conversations.status_id = conversation_statuses.id
+-WHERE 1=1 %s
++WHERE conversations.merged_into_id IS NULL %s
+ 
+ -- name: get-conversation-list-item
+ SELECT
++    conversations.merged_into_id,
+     conversations.id,
+     conversations.created_at,
+     conversations.updated_at,
+@@ -249,6 +251,18 @@ SELECT
+    c.resolved_at,
+    c.last_resolved_at,
+    c.contact_last_seen_at,
++   primary_conv.uuid AS merged_into_uuid,
++   primary_conv.reference_number AS merged_into_reference_number,
++   CASE WHEN primary_conv.id IS NOT NULL THEN c.merged_at END AS merged_at,
++   CASE WHEN primary_conv.id IS NOT NULL THEN c.merged_by END AS merged_by,
++   COALESCE((SELECT jsonb_agg(jsonb_build_object('uuid', child.uuid, 'reference_number', child.reference_number,
++       'inbox_id', child.inbox_id, 'inbox_channel', child_inbox.channel, 'contact_id', child.contact_id) ORDER BY child.id)
++     FROM conversations child JOIN inboxes child_inbox ON child_inbox.id = child.inbox_id
++     WHERE child.merged_into_id = c.id), '[]'::jsonb) AS merged_conversations,
++   COALESCE(route.uuid, c.uuid) AS reply_conversation_uuid,
++   COALESCE(route.inbox_id, c.inbox_id) AS reply_inbox_id,
++   COALESCE(route_inbox.channel, inb.channel)::text AS reply_inbox_channel,
++   COALESCE(route.contact_id, c.contact_id) AS reply_contact_id,
+    c.inbox_id,
+    inb.name as inbox_name,
+    COALESCE(inb.from, '') as inbox_mail,
+@@ -331,6 +345,9 @@ JOIN users ct ON c.contact_id = ct.id
+ LEFT JOIN users assignee ON c.assigned_user_id = assignee.id
+     AND assignee.deleted_at IS NULL AND (assignee.email != 'System' OR assignee.type = 'ai_assistant')
+ JOIN inboxes inb ON c.inbox_id = inb.id
++LEFT JOIN conversations primary_conv ON primary_conv.id = c.merged_into_id
++LEFT JOIN conversations route ON route.id = c.reply_conversation_id
++LEFT JOIN inboxes route_inbox ON route_inbox.id = route.inbox_id
+ LEFT JOIN LATERAL (
+     SELECT rating, feedback, response_timestamp
+     FROM csat_responses
+@@ -369,7 +386,7 @@ SELECT
+     c.id,
+     c.uuid
+ FROM conversations c
+-WHERE c.created_at > $1 AND c.id > $2
++WHERE c.merged_into_id IS NULL AND c.created_at > $1 AND c.id > $2
+ ORDER BY c.id
+ LIMIT $3;
+ 
+@@ -388,7 +405,7 @@ SELECT
+     c.last_message_at as last_message_at
+ FROM users u
+ JOIN conversations c ON c.contact_id = u.id
+-WHERE c.contact_id = $1
++WHERE c.merged_into_id IS NULL AND c.contact_id = $1
+   AND $5
+   AND (
+        $6
+@@ -412,7 +429,7 @@ SELECT
+     c.assigned_team_id
+ FROM conversations c
+ LEFT JOIN conversation_statuses cs ON c.status_id = cs.id
+-WHERE c.contact_id = $1
++WHERE c.merged_into_id IS NULL AND c.contact_id = $1
+   AND c.id != $2
+ ORDER BY c.created_at DESC
+ LIMIT 50;
+@@ -431,7 +448,7 @@ SELECT
+ FROM conversations c
+ JOIN users u ON c.contact_id = u.id
+ LEFT JOIN conversation_statuses cs ON c.status_id = cs.id
+-WHERE LOWER(u.email) = LOWER($1)
++WHERE c.merged_into_id IS NULL AND LOWER(u.email) = LOWER($1)
+   AND u.type = 'contact'
+   AND u.deleted_at IS NULL
+ ORDER BY c.created_at DESC
+@@ -440,27 +457,24 @@ LIMIT 50;
+ -- name: get-chat-conversation
+ SELECT
+     COALESCE((SELECT json_agg(json_build_object('name', media.filename, 'content_type', media.content_type, 'uuid', media.uuid, 'size', media.size, 'content_id', media.content_id, 'disposition', media.disposition))
+-      FROM media WHERE media.model_type = 'messages' AND media.model_id = (
+-        SELECT m.id FROM conversation_messages m
+-        WHERE m.conversation_id = c.id AND m.private = FALSE AND m.type IN ('incoming', 'outgoing')
+-        ORDER BY m.created_at DESC, m.id DESC LIMIT 1
+-      )), '[]'::json) AS "last_message.attachments",
++      FROM media WHERE media.model_type = 'messages' AND media.model_id = last_msg.id), '[]'::json) AS "last_message.attachments",
+     COALESCE(c.contact_last_seen_at, c.created_at) AS contact_last_seen_at,
+     c.created_at,
+     c.uuid,
+     COALESCE(c.subject, '') AS subject,
+     cs.name as status,
+-    COALESCE(c.last_interaction, '') as "last_message.content",
+-    c.last_interaction_at as "last_message.created_at",
++    COALESCE(CASE WHEN c.last_interaction_at = last_msg.created_at
++        THEN c.last_interaction ELSE last_msg.text_content END, '') AS "last_message.content",
++    COALESCE(last_msg.created_at, c.created_at) AS "last_message.created_at",
+     COALESCE(lis.id, 0) AS "last_message.author.id",
+     COALESCE(lis.first_name, '') AS "last_message.author.first_name",
+     COALESCE(lis.last_name, '') AS "last_message.author.last_name",
+     COALESCE(lis.avatar_url, '') AS "last_message.author.avatar_url",
+-    COALESCE(c.last_interaction_sender::TEXT, '') AS "last_message.author.type",
++    COALESCE(last_msg.sender_type::text, '') AS "last_message.author.type",
+     (SELECT CASE WHEN COUNT(*) > 9 THEN 10 ELSE COUNT(*) END
+      FROM (
+          SELECT 1 FROM conversation_messages unread
+-         WHERE unread.conversation_id = c.id
++         WHERE COALESCE(unread.reply_conversation_id, unread.conversation_id) = c.id
+            AND unread.created_at > COALESCE(c.contact_last_seen_at, c.created_at)
+            AND unread.type = 'outgoing'
+            AND unread.private = false
+@@ -478,7 +492,16 @@ INNER JOIN inboxes inb on c.inbox_id = inb.id
+ LEFT JOIN conversation_statuses cs ON c.status_id = cs.id
+ LEFT JOIN users au ON c.assigned_user_id = au.id
+ LEFT JOIN ai_assistants aa ON aa.user_id = au.id
+-LEFT JOIN users lis ON c.last_interaction_sender_id = lis.id
++LEFT JOIN LATERAL (
++    SELECT m.id, m.created_at, m.text_content, m.sender_type, m.sender_id
++    FROM conversation_messages m
++    WHERE COALESCE(m.reply_conversation_id, m.conversation_id) = c.id
++      AND NOT m.private AND m.type IN ('incoming', 'outgoing')
++      AND NOT COALESCE((m.meta->>'continuity_email')::boolean, false)
++      AND NOT COALESCE((m.meta->>'is_csat')::boolean, false)
++    ORDER BY m.created_at DESC, m.id DESC LIMIT 1
++) last_msg ON true
++LEFT JOIN users lis ON last_msg.sender_id = lis.id
+ WHERE c.uuid = $1
+   AND inb.deleted_at IS NULL;
+ 
+@@ -520,7 +543,7 @@ SELECT
+       WHERE model_type = 'messages' AND model_id = m.id),
+     '[]'::json) AS attachments
+ FROM conversation_messages m
+-JOIN conversations c ON c.id = m.conversation_id
++JOIN conversations c ON c.id = COALESCE(m.reply_conversation_id, m.conversation_id)
+ JOIN inboxes inb ON inb.id = c.inbox_id
+ JOIN users u ON u.id = m.sender_id
+ WHERE c.contact_id = $1
+@@ -537,27 +560,24 @@ LIMIT $3;
+ -- name: get-contact-chat-conversations
+ SELECT
+     COALESCE((SELECT json_agg(json_build_object('name', media.filename, 'content_type', media.content_type, 'uuid', media.uuid, 'size', media.size, 'content_id', media.content_id, 'disposition', media.disposition))
+-      FROM media WHERE media.model_type = 'messages' AND media.model_id = (
+-        SELECT m.id FROM conversation_messages m
+-        WHERE m.conversation_id = c.id AND m.private = FALSE AND m.type IN ('incoming', 'outgoing')
+-        ORDER BY m.created_at DESC, m.id DESC LIMIT 1
+-      )), '[]'::json) AS "last_message.attachments",
++      FROM media WHERE media.model_type = 'messages' AND media.model_id = last_msg.id), '[]'::json) AS "last_message.attachments",
+     COALESCE(c.contact_last_seen_at, c.created_at) AS contact_last_seen_at,
+     c.created_at,
+     c.uuid,
+     COALESCE(c.subject, '') AS subject,
+     cs.name as status,
+-    COALESCE(c.last_interaction, '') as "last_message.content",
+-    c.last_interaction_at as "last_message.created_at",
++    COALESCE(CASE WHEN c.last_interaction_at = last_msg.created_at
++        THEN c.last_interaction ELSE last_msg.text_content END, '') AS "last_message.content",
++    COALESCE(last_msg.created_at, c.created_at) AS "last_message.created_at",
+     COALESCE(lis.id, 0) AS "last_message.author.id",
+     COALESCE(lis.first_name, '') AS "last_message.author.first_name",
+     COALESCE(lis.last_name, '') AS "last_message.author.last_name",
+     COALESCE(lis.avatar_url, '') AS "last_message.author.avatar_url",
+-    COALESCE(c.last_interaction_sender::TEXT, '') AS "last_message.author.type",
++    COALESCE(last_msg.sender_type::text, '') AS "last_message.author.type",
+     (SELECT CASE WHEN COUNT(*) > 9 THEN 10 ELSE COUNT(*) END
+      FROM (
+          SELECT 1 FROM conversation_messages unread
+-         WHERE unread.conversation_id = c.id
++         WHERE COALESCE(unread.reply_conversation_id, unread.conversation_id) = c.id
+            AND unread.created_at > COALESCE(c.contact_last_seen_at, c.created_at)
+            AND unread.type = 'outgoing'
+            AND unread.private = false
+@@ -574,7 +594,16 @@ INNER JOIN inboxes inb ON c.inbox_id = inb.id
+ INNER JOIN users con ON c.contact_id = con.id
+ LEFT JOIN conversation_statuses cs ON c.status_id = cs.id
+ LEFT JOIN users au ON c.assigned_user_id = au.id
+-LEFT JOIN users lis ON c.last_interaction_sender_id = lis.id
++LEFT JOIN LATERAL (
++    SELECT m.id, m.created_at, m.text_content, m.sender_type, m.sender_id
++    FROM conversation_messages m
++    WHERE COALESCE(m.reply_conversation_id, m.conversation_id) = c.id
++      AND NOT m.private AND m.type IN ('incoming', 'outgoing')
++      AND NOT COALESCE((m.meta->>'continuity_email')::boolean, false)
++      AND NOT COALESCE((m.meta->>'is_csat')::boolean, false)
++    ORDER BY m.created_at DESC, m.id DESC LIMIT 1
++) last_msg ON true
++LEFT JOIN users lis ON last_msg.sender_id = lis.id
+ WHERE c.contact_id = $1 AND c.inbox_id = $2
+   AND inb.deleted_at IS NULL
+   AND con.deleted_at IS NULL
+@@ -609,7 +638,7 @@ claimed AS (
+     UPDATE conversations
+     SET assigned_user_id = $2,
+     updated_at = NOW()
+-    WHERE uuid = $1 AND assigned_user_id IS NULL AND assigned_team_id = $3
++    WHERE merged_into_id IS NULL AND uuid = $1 AND assigned_user_id IS NULL AND assigned_team_id = $3
+     AND NOT EXISTS (SELECT 1 FROM conversation_statuses s WHERE s.id = conversations.status_id AND s.category = 'resolved')
+     AND EXISTS (SELECT 1 FROM assignee)
+     RETURNING id
+@@ -659,7 +688,7 @@ WHERE uuid = $1
+   ));
+ 
+ -- name: get-user-active-conversations-count
+-SELECT COUNT(*) FROM conversations WHERE status_id IN (SELECT id FROM conversation_statuses WHERE category = 'open') AND assigned_user_id = $1;
++SELECT COUNT(*) FROM conversations WHERE merged_into_id IS NULL AND status_id IN (SELECT id FROM conversation_statuses WHERE category = 'open') AND assigned_user_id = $1;
+ 
+ -- name: get-sidebar-standard-counts
+ SELECT
+@@ -675,7 +704,7 @@ SELECT
+     )) AS mentioned,
+     COUNT(*) AS "all"
+ FROM conversations
+-WHERE conversations.status_id IN (SELECT id FROM conversation_statuses WHERE category = 'open');
++WHERE conversations.merged_into_id IS NULL AND conversations.status_id IN (SELECT id FROM conversation_statuses WHERE category = 'open');
+ 
+ -- name: get-conversations-count-base
+ -- The list-type WHERE clause is appended at %s; view filters are added by BuildFilterQuery.
+@@ -684,7 +713,7 @@ FROM conversations
+ JOIN users ON contact_id = users.id
+ JOIN inboxes ON inbox_id = inboxes.id
+ LEFT JOIN conversation_statuses ON status_id = conversation_statuses.id
+-WHERE TRUE
++WHERE conversations.merged_into_id IS NULL
+ %s
+ 
+ -- name: update-conversation-priority
+@@ -697,7 +726,9 @@ WHERE uuid = $1;
+ INSERT INTO conversation_last_seen (user_id, conversation_id, last_seen_at, updated_at)
+ SELECT $1, c.id, COALESCE(m.created_at, NOW()), clock_timestamp()
+ FROM conversations c
+-LEFT JOIN conversation_messages m ON m.conversation_id = c.id AND m.uuid = NULLIF($3::text, '')::uuid
++LEFT JOIN conversation_messages m ON m.uuid = NULLIF($3::text, '')::uuid
++  AND (m.conversation_id = c.id OR EXISTS (
++    SELECT 1 FROM conversations source WHERE source.id = m.conversation_id AND source.merged_into_id = c.id))
+ WHERE c.uuid = $2 AND ($3::text = '' OR m.id IS NOT NULL)
+ ON CONFLICT (conversation_id, user_id)
+ DO UPDATE SET
+@@ -717,10 +748,13 @@ UPDATE conversations SET
+     last_interaction_sender_id = CASE WHEN $6 != 'activity' AND $7 = false THEN $8 ELSE last_interaction_sender_id END,
+     last_interaction_at = CASE WHEN $6 != 'activity' AND $7 = false THEN $5 ELSE last_interaction_at END,
+     updated_at = NOW()
+-WHERE CASE
+-    WHEN $1 > 0 THEN id = $1
+-    ELSE uuid = $2
+-END
++WHERE id IN (
++    SELECT id FROM conversations source WHERE CASE WHEN $1 > 0 THEN source.id = $1 ELSE source.uuid = $2 END
++    UNION ALL
++    SELECT merged_into_id FROM conversations source
++    WHERE $6 = 'incoming' AND (CASE WHEN $1 > 0 THEN source.id = $1 ELSE source.uuid = $2 END)
++)
++AND (last_message_at IS NULL OR last_message_at <= $5)
+ 
+ -- name: get-conversation-participants
+ SELECT users.id as id, first_name, last_name, avatar_url 
+@@ -766,7 +800,7 @@ SELECT
+ FROM conversations c
+     JOIN inboxes inb ON c.inbox_id = inb.id 
+     LEFT JOIN conversation_statuses s ON s.id = c.status_id
+-WHERE c.assigned_user_id IS NULL
++WHERE c.merged_into_id IS NULL AND c.assigned_user_id IS NULL
+   AND c.assigned_team_id IN (SELECT id FROM teams WHERE conversation_assignment_type = 'Round robin')
+   AND s.category IS DISTINCT FROM 'resolved'
+ ORDER BY c.created_at ASC;
+@@ -821,21 +855,22 @@ ORDER BY ct.created_at DESC
+ LIMIT 1;
+ 
+ -- name: get-conversation-uuid-from-message-uuid
+-SELECT c.uuid AS conversation_uuid
++SELECT COALESCE(primary_conv.uuid, c.uuid) AS conversation_uuid
+ FROM conversation_messages m
+ JOIN conversations c ON m.conversation_id = c.id
++LEFT JOIN conversations primary_conv ON primary_conv.id = c.merged_into_id
+ WHERE m.uuid = $1;
+ 
+ -- name: get-open-conversation-uuids-by-assignee
+ SELECT uuid FROM conversations
+-WHERE assigned_user_id = $1 AND status_id IN (SELECT id FROM conversation_statuses WHERE category != 'resolved');
++WHERE merged_into_id IS NULL AND assigned_user_id = $1 AND status_id IN (SELECT id FROM conversation_statuses WHERE category != 'resolved');
+ 
+ -- name: unassign-open-conversation
+ -- Clears the user assignee only while the conversation is still assigned to that user and not resolved.
+ UPDATE conversations
+ SET assigned_user_id = NULL,
+     updated_at = NOW()
+-WHERE uuid = $1 AND assigned_user_id = $2 AND status_id IN (SELECT id FROM conversation_statuses WHERE category != 'resolved');
++WHERE merged_into_id IS NULL AND uuid = $1 AND assigned_user_id = $2 AND status_id IN (SELECT id FROM conversation_statuses WHERE category != 'resolved');
+ 
+ -- name: update-conversation-custom-attributes
+ UPDATE conversations
+@@ -847,7 +882,7 @@ WHERE uuid = $1;
+ UPDATE conversations
+ SET waiting_since = $2,
+     updated_at = NOW()
+-WHERE uuid = $1 AND waiting_since IS NULL;
++WHERE merged_into_id IS NULL AND uuid = $1 AND waiting_since IS NULL;
+ 
+ -- name: update-conversation-reply-timestamps
+ WITH old AS (
+@@ -893,7 +928,7 @@ SET
+     ELSE assigned_user_id
+   END
+ WHERE 
+-  uuid = $1
++  merged_into_id IS NULL AND uuid = $1
+   AND status_id IN (
+     SELECT id FROM conversation_statuses WHERE name NOT IN ('Open', 'Waiting')
+   )
+@@ -906,7 +941,8 @@ SELECT
+     c.assigned_team_id,
+     c.assigned_user_id
+ FROM conversation_messages m
+-JOIN conversations c ON m.conversation_id = c.id
++JOIN conversations source ON source.id = m.conversation_id
++JOIN conversations c ON c.id = COALESCE(source.merged_into_id, source.id)
+ WHERE m.id = $1;
+ 
+ -- name: delete-conversation
+@@ -956,7 +992,7 @@ FROM deleted d;
+ SELECT 
+     source_id
+ FROM conversation_messages
+-WHERE conversation_id = $1
++WHERE COALESCE(reply_conversation_id, conversation_id) = $1
+ AND type in ('incoming', 'outgoing') and private = false
+ and source_id > ''
+ ORDER BY id DESC
+@@ -973,10 +1009,10 @@ SELECT
+     COALESCE(u.last_name, '') AS last_name,
+     COALESCE(u.email, '') AS email
+ FROM conversation_messages m
+-JOIN conversations c ON c.id = m.conversation_id
++JOIN conversations c ON c.id = COALESCE(m.reply_conversation_id, m.conversation_id)
+ JOIN users u ON u.id = m.sender_id
+ JOIN users ct ON ct.id = c.contact_id
+-WHERE m.conversation_id = $1
++WHERE c.id = $1
+ AND m.id < $2
+ AND m.private = false
+ AND m.status != 'failed'
+@@ -996,7 +1032,7 @@ LIMIT $3;
+ -- name: get-email-sender-message
+ SELECT m.type, m.meta
+ FROM conversation_messages m
+-JOIN conversations c ON c.id = m.conversation_id
++JOIN conversations c ON c.id = COALESCE(m.reply_conversation_id, m.conversation_id)
+ WHERE c.uuid = $1 AND m.private = false AND m.type IN ('incoming', 'outgoing')
+ ORDER BY (m.type = 'outgoing') DESC, m.id DESC
+ LIMIT 1;
+@@ -1025,22 +1061,21 @@ SELECT
+     m.sender_type,
+     m.sender_id,
+     m.meta,
+-    c.uuid as conversation_uuid,
+-    m.content_type,
++    c.uuid AS conversation_uuid,
+     m.source_id,
+-    m.meta,
++    m.reply_conversation_id,
+     ARRAY(SELECT jsonb_array_elements_text(m.meta->'cc')) AS cc,
+     ARRAY(SELECT jsonb_array_elements_text(m.meta->'bcc')) AS bcc,
+     ARRAY(SELECT jsonb_array_elements_text(m.meta->'to')) AS to,
+-    c.inbox_id,
+-    c.uuid as conversation_uuid,
+-    c.subject,
+-    c.contact_id as message_receiver_id,
+-    c.subject,
+-    c.reference_number
++    COALESCE(route.inbox_id, 0) AS inbox_id,
++    COALESCE(route.subject, '') AS subject,
++    COALESCE(route.contact_id, 0) AS message_receiver_id,
++    COALESCE(route.reference_number, '') AS reference_number,
++    COALESCE(route.uuid::text, '') AS source_conversation_uuid
+ FROM pending
+ JOIN conversation_messages m ON m.id = pending.id
+-INNER JOIN conversations c ON c.id = m.conversation_id
++JOIN conversations c ON c.id = m.conversation_id
++LEFT JOIN conversations route ON route.id = COALESCE(m.reply_conversation_id, c.id)
+ ORDER BY m.id
+ 
+ -- name: get-csat-messages
+@@ -1067,6 +1102,13 @@ SELECT
+     m.sender_id,
+     m.meta,
+     c.uuid as conversation_uuid,
++    primary_conv.uuid AS merged_into_uuid,
++    m.reply_conversation_id,
++   source.uuid AS source_conversation_uuid,
++   source.reference_number AS source_conversation_reference_number,
++   source.inbox_id AS source_inbox_id,
++   source_inbox.channel::text AS source_inbox_channel,
++
+     u.id AS "author.id",
+     u.first_name AS "author.first_name",
+     u.last_name AS "author.last_name",
+@@ -1090,11 +1132,15 @@ SELECT
+     ) AS attachments
+ FROM conversation_messages m
+ INNER JOIN conversations c ON c.id = m.conversation_id
++LEFT JOIN conversations primary_conv ON primary_conv.id = c.merged_into_id
++LEFT JOIN conversations route ON route.id = m.reply_conversation_id
++JOIN conversations source ON source.id = COALESCE(route.id, c.id)
++JOIN inboxes source_inbox ON source_inbox.id = source.inbox_id
+ JOIN users u ON m.sender_id = u.id
+ LEFT JOIN media ON media.model_type = 'messages' AND media.model_id = m.id
+ WHERE m.uuid = $1
+ GROUP BY
+-    m.id, m.created_at, m.updated_at, m.status, m.type, m.content, m.uuid, m.private, m.sender_type, c.uuid,
++    m.id, m.created_at, m.updated_at, m.status, m.type, m.content, m.uuid, m.private, m.sender_type, c.id, primary_conv.id, source.id, source_inbox.id,
+     u.id, u.first_name, u.last_name, u.email, u.avatar_url, u.availability_status, u.type, u.last_active_at
+ ORDER BY m.created_at;
+ 
+@@ -1115,7 +1161,13 @@ SELECT
+    m.sender_id,
+    m.sender_type,
+    m.meta,
+-   $1::uuid AS conversation_uuid,
++   c.uuid AS conversation_uuid,
++   m.reply_conversation_id,
++   source.uuid AS source_conversation_uuid,
++   source.reference_number AS source_conversation_reference_number,
++   source.inbox_id AS source_inbox_id,
++   source_inbox.channel::text AS source_inbox_channel,
++
+    u.id AS "author.id",
+    u.first_name AS "author.first_name",
+    u.last_name AS "author.last_name",
+@@ -1138,9 +1190,18 @@ SELECT
+      WHERE model_type = 'messages' AND model_id = m.id),
+    '[]'::json) AS attachments
+ FROM conversation_messages m
++JOIN conversations c ON c.id = m.conversation_id
++LEFT JOIN conversations route ON route.id = m.reply_conversation_id
++JOIN conversations source ON source.id = COALESCE(route.id, c.id)
++JOIN inboxes source_inbox ON source_inbox.id = source.inbox_id
+ JOIN users u ON m.sender_id = u.id
+-WHERE m.conversation_id = (
+-   SELECT id FROM conversations WHERE uuid = $1 LIMIT 1
++WHERE EXISTS (
++    SELECT 1 FROM conversations target
++    WHERE target.uuid = $1 AND CASE $5::text
++        WHEN 'widget' THEN target.id = COALESCE(m.reply_conversation_id, c.id)
++        WHEN 'agent' THEN target.id = c.id OR target.id = c.merged_into_id
++        ELSE target.id = c.id
++    END
+ )
+ AND ($2::boolean IS NULL OR m.private = $2)
+ AND ($3::text[] IS NULL OR m.type::text = ANY($3))
+@@ -1156,25 +1217,26 @@ WITH conversation_id AS (
+        WHEN $3 > 0 THEN id = $3
+        ELSE uuid = $4
+    END
++   AND (NOT $14::boolean OR (merged_into_id IS NULL AND reply_conversation_id IS NOT DISTINCT FROM $13::bigint))
++   FOR SHARE
+ ),
+ inserted_msg AS (
+    INSERT INTO conversation_messages (
+        "type", status, conversation_id, "content",
+        text_content, sender_id, sender_type, private,
+-       content_type, source_id, meta
+-   )
+-   VALUES (
+-       $1, $2, (SELECT id FROM conversation_id),
+-       $5, $6, $7, $8, $9, $10, $11, $12
++       content_type, source_id, meta, reply_conversation_id
+    )
++   SELECT $1, $2, id, $5, $6, $7, $8, $9, $10, $11, $12, $13 FROM conversation_id
+    RETURNING *
+ )
+ SELECT * FROM inserted_msg;
+ 
+ -- name: message-exists-by-source-id
+-SELECT conversation_id
+-FROM conversation_messages
+-WHERE source_id = ANY($1::text []);
++SELECT COALESCE(m.reply_conversation_id, m.conversation_id)
++FROM conversation_messages m
++WHERE m.source_id = ANY($1::text[])
++ORDER BY array_position($1::text[], source_id), id DESC
++LIMIT 1;
+ 
+ -- name: update-message-status
+ UPDATE conversation_messages SET status = $1::message_status, updated_at = NOW()
+@@ -1192,7 +1254,7 @@ SET status = 'pending',
+     updated_at = NOW()
+ FROM conversations c
+ JOIN inboxes inb ON inb.id = c.inbox_id
+-WHERE m.uuid = $1 AND c.id = m.conversation_id AND m.status IN ('failed', 'sent');
++WHERE m.uuid = $1 AND c.id = COALESCE(m.reply_conversation_id, m.conversation_id) AND m.status IN ('failed', 'sent');
+ 
+ -- name: update-message-source-id
+ UPDATE conversation_messages SET source_id = $1 WHERE id = $2;
+@@ -1266,7 +1328,8 @@ SELECT id, uuid
+ FROM conversations
+ WHERE contact_id = $1
+   AND inbox_id = $2
+-  AND status_id IN (SELECT id FROM conversation_statuses WHERE category != 'resolved')
++  AND CASE WHEN merged_into_id IS NOT NULL THEN $3::boolean
++      ELSE status_id IN (SELECT id FROM conversation_statuses WHERE category != 'resolved') END
+ ORDER BY last_interaction_at DESC NULLS LAST, created_at DESC
+ LIMIT 1;
+ 
+@@ -1275,6 +1338,7 @@ SELECT id, uuid
+ FROM conversations
+ WHERE contact_id = $1
+   AND inbox_id = $2
++  AND merged_into_id IS NULL
+   AND status_id IN (SELECT id FROM conversation_statuses WHERE category = 'resolved')
+   AND last_resolved_at IS NOT NULL
+   AND last_resolved_at >= NOW() - make_interval(hours => $3)
+@@ -1310,7 +1374,7 @@ WHERE i.channel = 'livechat'
+   AND c.contact_last_seen_at < NOW() - MAKE_INTERVAL(mins => $1)
+   AND EXISTS (
+     SELECT 1 FROM conversation_messages cm
+-    WHERE cm.conversation_id = c.id
++    WHERE COALESCE(cm.reply_conversation_id, cm.conversation_id) = c.id
+       AND cm.created_at > c.contact_last_seen_at
+       AND cm.type = 'outgoing'
+       AND cm.private = false
+@@ -1342,7 +1406,7 @@ SELECT
+     COALESCE((SELECT string_agg(md.filename, ',') FROM media md WHERE md.model_id = m.id AND md.model_type = 'messages'), '') AS attachment_names
+ FROM conversation_messages m
+ LEFT JOIN users u ON u.id = m.sender_id
+-WHERE m.conversation_id = $1
++WHERE COALESCE(m.reply_conversation_id, m.conversation_id) = $1
+   AND m.created_at > $2
+   AND m.type = 'outgoing'
+   AND m.private = false
+@@ -1399,7 +1463,8 @@ WITH target AS (
+ last_msg AS (
+     SELECT created_at - INTERVAL '1 second' AS ts
+     FROM conversation_messages
+-    WHERE conversation_id = (SELECT id FROM target)
++    WHERE conversation_id IN (
++      SELECT id FROM target UNION ALL SELECT id FROM conversations WHERE merged_into_id = (SELECT id FROM target))
+       AND (meta IS NULL OR NOT COALESCE((meta->>'continuity_email')::boolean, false))
+     ORDER BY created_at DESC LIMIT 1
+ ),
+@@ -1424,7 +1489,7 @@ SELECT c.uuid, c.contact_id, c.inbox_id
+ FROM conversations c
+ JOIN inboxes i ON i.id = c.inbox_id
+ JOIN users u ON u.id = c.contact_id
+-WHERE c.assigned_user_id = $1
++WHERE c.merged_into_id IS NULL AND c.assigned_user_id = $1
+   AND i.channel = 'livechat'
+   AND i.enabled = TRUE
+   AND i.deleted_at IS NULL
+@@ -1444,7 +1509,7 @@ LIMIT 50;
+ -- $9: has 'conversations:read_unassigned'
+ SELECT uuid::text
+ FROM conversations
+-WHERE uuid = ANY($1::uuid[])
++WHERE merged_into_id IS NULL AND uuid = ANY($1::uuid[])
+   AND $4
+   AND (
+        $5
+@@ -1457,14 +1522,14 @@ WHERE uuid = ANY($1::uuid[])
+ -- name: get-conversation-uuids-by-contact
+ SELECT uuid::text
+ FROM conversations
+-WHERE contact_id = $1
++WHERE merged_into_id IS NULL AND contact_id = $1
+ ORDER BY last_message_at DESC NULLS LAST
+ LIMIT 200;
+ 
+ -- name: get-conversation-uuids-by-contact-inbox
+ SELECT uuid::text
+ FROM conversations
+-WHERE contact_id = $1 AND inbox_id = $2
++WHERE merged_into_id IS NULL AND contact_id = $1 AND inbox_id = $2
+ ORDER BY last_message_at DESC NULLS LAST
+ LIMIT 200;
+ 
+diff --git a/internal/conversation/whatsapp.go b/internal/conversation/whatsapp.go
+index 5c6394d4..f4c39917 100644
+--- a/internal/conversation/whatsapp.go
++++ b/internal/conversation/whatsapp.go
+@@ -155,7 +155,7 @@ func (m *Manager) mergeWhatsAppMeta(stmt *sqlx.Stmt, key string, patch map[strin
+ }
+ 
+ // sendWhatsAppCSAT sends CSAT via the reserved template, falls back to a link inside the 24h window, else records a not-sent activity.
+-func (m *Manager) sendWhatsAppCSAT(actorUserID int, conversation models.Conversation, csatUUID, csatURL string) error {
++func (m *Manager) sendWhatsAppCSAT(actorUserID int, conversation, route models.Conversation, csatUUID, csatURL string) error {
+ 	meta := map[string]any{
+ 		"is_csat":      true,
+ 		"is_automated": true,
+@@ -163,11 +163,11 @@ func (m *Manager) sendWhatsAppCSAT(actorUserID int, conversation models.Conversa
+ 	}
+ 
+ 	if m.whatsappTemplate != nil {
+-		t, err := m.whatsappTemplate.GetApproved(conversation.InboxID, wtmodels.CSATTemplateName(conversation.InboxID), m.csatTemplateLanguage(conversation.InboxID))
++		t, err := m.whatsappTemplate.GetApproved(route.InboxID, wtmodels.CSATTemplateName(route.InboxID), m.csatTemplateLanguage(route.InboxID))
+ 		if err == nil {
+ 			meta["whatsapp_template_id"] = t.ID
+ 			meta["whatsapp_template_params"] = map[string]string{"button_url_0": csatUUID}
+-			if _, err := m.QueueReply(nil, conversation.InboxID, actorUserID, conversation.ContactID, conversation.UUID, "", nil, nil, nil, "" /** sendFrom **/, meta, false /** addSignature **/); err != nil {
++			if _, err := m.QueueReply(nil, actorUserID, conversation.UUID, route.UUID, "", nil, nil, nil, "" /** sendFrom **/, meta, false /** addSignature **/); err != nil {
+ 				m.lo.Error("error sending whatsapp CSAT template", "conversation_uuid", conversation.UUID, "error", err)
+ 				return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+ 			}
+@@ -175,14 +175,14 @@ func (m *Manager) sendWhatsAppCSAT(actorUserID int, conversation models.Conversa
+ 		}
+ 	}
+ 
+-	if m.whatsAppWindowOpen(conversation.ContactID, conversation.InboxID) {
++	if m.whatsAppWindowOpen(route.ContactID, route.InboxID) {
+ 		content := m.i18n.Ts("conversation.whatsapp.csatMessage", "link", csatURL)
+ 		if m.whatsappTemplate != nil {
+-			if tmpl, err := m.whatsappTemplate.GetByName(conversation.InboxID, wtmodels.CSATTemplateName(conversation.InboxID)); err == nil && tmpl.BodyContent != "" {
++			if tmpl, err := m.whatsappTemplate.GetByName(route.InboxID, wtmodels.CSATTemplateName(route.InboxID)); err == nil && tmpl.BodyContent != "" {
+ 				content = tmpl.BodyContent + "\n" + csatURL
+ 			}
+ 		}
+-		if _, err := m.QueueReply(nil, conversation.InboxID, actorUserID, conversation.ContactID, conversation.UUID, content, nil, nil, nil, "" /** sendFrom **/, meta, false /** addSignature **/); err != nil {
++		if _, err := m.QueueReply(nil, actorUserID, conversation.UUID, route.UUID, content, nil, nil, nil, "" /** sendFrom **/, meta, false /** addSignature **/); err != nil {
+ 			m.lo.Error("error sending whatsapp CSAT link", "conversation_uuid", conversation.UUID, "error", err)
+ 			return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+ 		}
+diff --git a/internal/conversation/whatsapp_test.go b/internal/conversation/whatsapp_test.go
+index 8448a489..7dcd9727 100644
+--- a/internal/conversation/whatsapp_test.go
++++ b/internal/conversation/whatsapp_test.go
+@@ -115,7 +115,7 @@ func TestQueueWhatsAppReplyVariables(t *testing.T) {
+ 				content = m.RenderStaffTemplate(conv.UUID, senderID, content)
+ 			}
+ 			message, err := m.QueueReply(nil, /** media **/
+-				inboxID, senderID, contactID, conv.UUID, content,
++				senderID, conv.UUID, conv.UUID, content,
+ 				nil, /** to **/
+ 				nil, /** cc **/
+ 				nil, /** bcc **/
+@@ -149,7 +149,7 @@ func TestQueueWhatsAppReplyVariables(t *testing.T) {
+ 	t.Run("literal content is never expanded by the queue", func(t *testing.T) {
+ 		const content = "{{ .Contact.FirstName }} {{ range 3 }}A{{ end }}"
+ 		message, err := m.QueueReply(nil, /** media **/
+-			inboxID, senderID, contactID, conv.UUID, content,
++			senderID, conv.UUID, conv.UUID, content,
+ 			nil, /** to **/
+ 			nil, /** cc **/
+ 			nil, /** bcc **/
+@@ -170,7 +170,7 @@ func TestQueueWhatsAppReplyVariables(t *testing.T) {
+ 		content := strings.Repeat("x", whatsAppMaxTextLength-32) + "{{ .Contact.FirstName }}"
+ 		content = m.RenderStaffTemplate(conv.UUID, senderID, content)
+ 		if _, err := m.QueueReply(nil, /** media **/
+-			inboxID, senderID, contactID, conv.UUID, content,
++			senderID, conv.UUID, conv.UUID, content,
+ 			nil, /** to **/
+ 			nil, /** cc **/
+ 			nil, /** bcc **/
+diff --git a/internal/conversation/ws.go b/internal/conversation/ws.go
+index ef0da43c..05ec637e 100644
+--- a/internal/conversation/ws.go
++++ b/internal/conversation/ws.go
+@@ -36,7 +36,7 @@ func (m *Manager) BroadcastNewMessage(message *cmodels.Message, conv *cmodels.Co
+ 		return
+ 	}
+ 	data := map[string]any{
+-		"conversation_uuid": message.ConversationUUID,
++		"conversation_uuid": conv.UUID,
+ 		"uuid":              message.UUID,
+ 		"id":                message.ID,
+ 		"type":              message.Type,
+@@ -160,7 +160,7 @@ func (m *Manager) BroadcastTypingToWidgetClientsOnly(conversationUUID string, is
+ 
+ // broadcastConvToAuthorized returns the connected agents authorized under conv's current assignment.
+ func (m *Manager) broadcastConvToAuthorized(conv, oldConv *cmodels.ConversationListItem) []int {
+-	if conv == nil {
++	if conv == nil || conv.MergedIntoID.Valid {
+ 		return nil
+ 	}
+ 	authorized := m.AuthorizedConnectedAgentIDs(conv.AssignedUserID, conv.AssignedTeamID)
+diff --git a/internal/csat/queries.sql b/internal/csat/queries.sql
+index b8e68d65..209d9de2 100644
+--- a/internal/csat/queries.sql
++++ b/internal/csat/queries.sql
+@@ -1,7 +1,8 @@
+ -- name: insert
+ INSERT INTO csat_responses (conversation_id)
+ SELECT $1
+-WHERE NOT EXISTS (SELECT 1 FROM csat_responses WHERE conversation_id = $1)
++WHERE EXISTS (SELECT 1 FROM conversations WHERE id = $1 AND merged_into_id IS NULL)
++AND NOT EXISTS (SELECT 1 FROM csat_responses WHERE conversation_id = $1)
+ RETURNING uuid;
+ 
+ -- name: get
+@@ -15,7 +16,8 @@ SELECT id,
+     meta,
+     response_timestamp
+ FROM csat_responses
+-WHERE uuid = $1;
++WHERE uuid = $1
++  AND EXISTS (SELECT 1 FROM conversations WHERE id = csat_responses.conversation_id AND merged_into_id IS NULL);
+ 
+ -- name: update
+ UPDATE csat_responses
+@@ -23,4 +25,5 @@ SET rating = $2,
+     feedback = $3,
+     meta = COALESCE($4::jsonb, '{}'),
+     response_timestamp = NOW()
+-WHERE uuid = $1 AND response_timestamp IS NULL;
++WHERE uuid = $1 AND response_timestamp IS NULL
++  AND EXISTS (SELECT 1 FROM conversations WHERE id = csat_responses.conversation_id AND merged_into_id IS NULL);
+diff --git a/internal/kuraka/migrate.go b/internal/kuraka/migrate.go
+index 70e1e3ee..fabb6182 100644
+--- a/internal/kuraka/migrate.go
++++ b/internal/kuraka/migrate.go
+@@ -79,6 +79,18 @@ func Migrate(db *sqlx.DB) error {
+   ALTER TABLE teams ADD COLUMN IF NOT EXISTS auto_assign_instant BOOLEAN NULL;
+   ALTER TABLE teams ADD COLUMN IF NOT EXISTS auto_assign_interval INT NULL CHECK (auto_assign_interval BETWEEN 10 AND 3600);
+  END $$`)
++	if err != nil {
++		return err
++	}
++	_, err = tx.Exec(`ALTER TABLE conversations
++    ADD COLUMN IF NOT EXISTS merged_into_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL CHECK (merged_into_id <> id),
++    ADD COLUMN IF NOT EXISTS merged_at TIMESTAMPTZ,
++    ADD COLUMN IF NOT EXISTS merged_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
++    ADD COLUMN IF NOT EXISTS reply_conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL;
++CREATE INDEX IF NOT EXISTS index_conversations_on_merged_into_id ON conversations (merged_into_id) WHERE merged_into_id IS NOT NULL;
++CREATE INDEX IF NOT EXISTS index_conversations_on_reply_conversation_id ON conversations (reply_conversation_id) WHERE reply_conversation_id IS NOT NULL;
++ALTER TABLE conversation_messages ADD COLUMN IF NOT EXISTS reply_conversation_id BIGINT;
++CREATE INDEX IF NOT EXISTS index_conversation_messages_on_delivery ON conversation_messages ((COALESCE(reply_conversation_id, conversation_id)), created_at DESC, id DESC);`)
+ 	if err != nil {
+ 		return err
+ 	}
+diff --git a/internal/search/models/models.go b/internal/search/models/models.go
+index 1bd35694..7573f471 100644
+--- a/internal/search/models/models.go
++++ b/internal/search/models/models.go
+@@ -26,6 +26,7 @@ type ReadScope struct {
+ 	ReadTeamAll    bool
+ 	ReadTeamInbox  bool
+ 	ReadUnassigned bool
++	ReadMessages   bool
+ }
+ 
+ type Query struct {
+@@ -37,6 +38,9 @@ type Query struct {
+ }
+ 
+ type Contact struct {
++	ID          int         `db:"id" json:"-"`
++	PhoneNumber null.String `db:"phone_number" json:"phone_number"`
++
+ 	FirstName string      `db:"first_name" json:"first_name"`
+ 	LastName  null.String `db:"last_name" json:"last_name"`
+ 	Email     null.String `db:"email" json:"email"`
+@@ -55,6 +59,8 @@ type Sender struct {
+ }
+ 
+ type ConversationResult struct {
++	InboxID int `db:"inbox_id" json:"inbox_id"`
++
+ 	ID              int            `db:"id" json:"-"`
+ 	ReferenceMatch  bool           `db:"reference_match" json:"-"`
+ 	CreatedAt       time.Time      `db:"created_at" json:"created_at"`
+diff --git a/internal/search/queries.sql b/internal/search/queries.sql
+index 27454bd0..abe7cbf3 100644
+--- a/internal/search/queries.sql
++++ b/internal/search/queries.sql
+@@ -1,22 +1,29 @@
+ -- name: search-conversations-page
+ WITH matched_conversations AS (
+-    SELECT id
+-    FROM conversations
+-    WHERE reference_number = $1
+-
+-    UNION ALL
+-
+-    SELECT conversations.id
+-    FROM users
+-    JOIN conversations ON conversations.contact_id = users.id
+-    WHERE length($1) >= 3 AND users.email ILIKE $10 ESCAPE '\'
++    SELECT COALESCE(source.merged_into_id, source.id) AS id
++    FROM conversations source
++    JOIN users contact ON contact.id = source.contact_id
++    WHERE source.reference_number = $1
++       OR source.uuid::text = lower($1)
++       OR (length($1) >= 3 AND (
++           source.subject ILIKE $10 ESCAPE '\'
++           OR contact.email ILIKE $10 ESCAPE '\'
++           OR contact.phone_number ILIKE $10 ESCAPE '\'
++           OR concat_ws(' ', contact.first_name, contact.last_name) ILIKE $10 ESCAPE '\'
++           OR ($11 AND EXISTS (
++               SELECT 1 FROM conversation_messages msg WHERE msg.conversation_id = source.id
++               AND msg.type <> 'activity' AND NOT COALESCE((msg.meta->>'continuity_email')::boolean, false)
++               AND NOT COALESCE((msg.meta->>'is_csat')::boolean, false)
++               AND msg.text_content ILIKE $10 ESCAPE '\'
++           ))
++       ))
+ )
+ SELECT conversations.id
+ FROM conversations
+ JOIN users ON conversations.contact_id = users.id
+ LEFT JOIN inboxes ON conversations.inbox_id = inboxes.id
+ LEFT JOIN conversation_statuses ON conversations.status_id = conversation_statuses.id
+-WHERE conversations.id IN (SELECT id FROM matched_conversations)
++WHERE conversations.merged_into_id IS NULL AND conversations.id IN (SELECT id FROM matched_conversations)
+   AND $3
+   AND (
+        $4
+@@ -39,6 +46,9 @@ SELECT
+     conversations.subject,
+     conversations.last_message,
+     conversations.last_message_at,
++    conversations.inbox_id,
++    users.id AS "contact.id",
++    users.phone_number AS "contact.phone_number",
+     conversations.assigned_user_id,
+     conversations.assigned_team_id,
+     assignee.first_name AS "assignee.first_name",
+@@ -102,7 +112,8 @@ SELECT
+     users.email AS "contact.email",
+     users.avatar_url AS "contact.avatar_url"
+ FROM conversation_messages
+-JOIN conversations ON conversation_messages.conversation_id = conversations.id
++JOIN conversations source ON conversation_messages.conversation_id = source.id
++JOIN conversations ON conversations.id = COALESCE(source.merged_into_id, source.id)
+ JOIN users ON conversations.contact_id = users.id
+ LEFT JOIN users sender ON conversation_messages.sender_id = sender.id
+ LEFT JOIN users assignee ON conversations.assigned_user_id = assignee.id
+diff --git a/internal/search/search.go b/internal/search/search.go
+index 93776d90..85f4aa64 100644
+--- a/internal/search/search.go
++++ b/internal/search/search.go
+@@ -6,11 +6,15 @@ import (
+ 	"encoding/base64"
+ 	"encoding/json"
+ 	"fmt"
++	"net/url"
++	"path"
++	"strings"
+ 	"time"
+ 
+ 	"github.com/abhinavxd/libredesk/internal/dbutil"
+ 	"github.com/abhinavxd/libredesk/internal/envelope"
+ 	models "github.com/abhinavxd/libredesk/internal/search/models"
++	"github.com/google/uuid"
+ 	"github.com/jmoiron/sqlx"
+ 	"github.com/knadh/go-i18n"
+ 	"github.com/lib/pq"
+@@ -126,11 +130,12 @@ func NormalizeQuery(query models.Query) models.Query {
+ 
+ func (s *Manager) searchConversations(query models.Query, scope models.ReadScope, pageSizeLimit int) ([]models.ConversationResult, bool, string, error) {
+ 	query = normalizeQuery(query, pageSizeLimit)
++	query.Term = conversationSearchTerm(query.Term)
+ 	orderBy, err := conversationResultOrder(query.Sort)
+ 	if err != nil {
+ 		return nil, false, "", envelope.NewError(envelope.InputError, s.i18n.T("globals.messages.invalidFilters"), nil)
+ 	}
+-	sql, args, err := s.buildQuery(s.q.SearchConversationsPage, query, scope, orderBy, s.filterFields, conversationCursorCondition)
++	sql, args, err := s.buildQuery(s.q.SearchConversationsPage, query, scope, orderBy, s.filterFields, conversationCursorCondition, scope.ReadMessages)
+ 	if err != nil {
+ 		return nil, false, "", err
+ 	}
+@@ -192,9 +197,10 @@ func (s *Manager) searchMessages(query models.Query, scope models.ReadScope, pag
+ 	return results, true, nextCursor, nil
+ }
+ 
+-func (s *Manager) buildQuery(base string, query models.Query, scope models.ReadScope, orderBy string, fields dbutil.AllowedFields, cursorWhere cursorCondition) (string, []any, error) {
++func (s *Manager) buildQuery(base string, query models.Query, scope models.ReadScope, orderBy string, fields dbutil.AllowedFields, cursorWhere cursorCondition, extraArgs ...any) (string, []any, error) {
+ 	baseArgs := append([]any{query.Term}, scopeArgs(scope)...)
+ 	baseArgs = append(baseArgs, dbutil.ContainsPattern(query.Term))
++	baseArgs = append(baseArgs, extraArgs...)
+ 	sql, args, err := dbutil.BuildFilterQuery(base, baseArgs, query.Filters, fields, s.filterRenderers, s.filterLocation())
+ 	if err != nil {
+ 		s.lo.Debug("error building search query", "error", err)
+@@ -215,6 +221,23 @@ func (s *Manager) buildQuery(base string, query models.Query, scope models.ReadS
+ 	return sql, args, nil
+ }
+ 
++func conversationSearchTerm(term string) string {
++	term = strings.TrimSpace(term)
++	if parsed, err := url.Parse(term); err == nil && parsed.IsAbs() && (parsed.Scheme == "http" || parsed.Scheme == "https") {
++		parent, key := path.Split(strings.TrimRight(parsed.Path, "/"))
++		if parent == "/api/v1/conversations/" || strings.HasPrefix(parent, "/inboxes/") && strings.HasSuffix(parent, "/conversation/") {
++			term = key
++		}
++	}
++	if id, err := uuid.Parse(term); err == nil {
++		return id.String()
++	}
++	if number := strings.TrimPrefix(term, "#"); number != "" && strings.Trim(number, "0123456789") == "" {
++		return number
++	}
++	return term
++}
++
+ func normalizeQuery(query models.Query, pageSizeLimit int) models.Query {
+ 	if query.PageSize < 1 || query.PageSize > pageSizeLimit {
+ 		query.PageSize = pageSizeLimit
+diff --git a/internal/sla/queries.sql b/internal/sla/queries.sql
+index f7675c28..50e5fe2f 100644
+--- a/internal/sla/queries.sql
++++ b/internal/sla/queries.sql
+@@ -47,8 +47,10 @@ DELETE FROM sla_policies WHERE id = $1;
+ -- The insert reads COUNT(*) from deleted purely to force those CTEs to run first, otherwise
+ -- the unique index on (conversation_id) WHERE status = 'pending' trips against the row being
+ -- retired. Finally the conversation gets the new policy id and a fresh cached deadline.
+-WITH conv_slas AS (
+-  SELECT id FROM applied_slas WHERE conversation_id = $1
++WITH target AS (
++  SELECT id FROM conversations WHERE id = $1 AND merged_into_id IS NULL FOR UPDATE
++), conv_slas AS (
++  SELECT id FROM applied_slas WHERE conversation_id IN (SELECT id FROM target)
+ ),
+ -- Next-response events are recurring and reported per event; they decide the SLA's status only when fr/res produced no outcome.
+ scored AS (
+@@ -61,7 +63,7 @@ scored AS (
+         AND (e.status = 'breached' OR e.breached_at IS NOT NULL OR e.met_at > e.deadline_at
+              OR (e.met_at IS NULL AND e.deadline_at <= NOW()))) AS event_breached
+   FROM applied_slas
+-  WHERE conversation_id = $1 AND status = 'pending'::applied_sla_status
++  WHERE conversation_id IN (SELECT id FROM target) AND status = 'pending'::applied_sla_status
+ ),
+ -- A pending SLA with a recorded outcome is kept as closed history; deleting it would cascade scored sla_events away.
+ closed AS (
+@@ -101,7 +103,7 @@ superseded_notifications AS (
+ ),
+ deleted AS (
+   DELETE FROM applied_slas
+-  WHERE conversation_id = $1 AND status = 'pending'::applied_sla_status
++  WHERE conversation_id IN (SELECT id FROM target) AND status = 'pending'::applied_sla_status
+     AND id NOT IN (SELECT id FROM closed)
+   RETURNING id
+ ),
+@@ -113,7 +115,7 @@ new_sla AS (
+     resolution_deadline_at
+   )
+   -- The COUNT ref forces closed and deleted to retire the old pending row before this insert's unique-index check.
+-  SELECT $1, $2, $3, $4
++  SELECT id, $2, $3, $4 FROM target
+   WHERE (SELECT COUNT(*) FROM deleted) IS NOT NULL
+   RETURNING conversation_id, id
+ )
+@@ -137,7 +139,7 @@ SELECT a.id, a.first_response_deadline_at, c.first_reply_at as conversation_firs
+ a.resolution_deadline_at, c.resolved_at as conversation_resolved_at, c.id as conversation_id, a.first_response_met_at, a.resolution_met_at, a.first_response_breached_at, a.resolution_breached_at
+ FROM applied_slas a
+ JOIN conversations c ON a.conversation_id = c.id and c.sla_policy_id = a.sla_policy_id
+-WHERE a.status = 'pending'::applied_sla_status
++WHERE c.merged_into_id IS NULL AND a.status = 'pending'::applied_sla_status
+   AND (
+     (a.first_response_deadline_at IS NOT NULL
+      AND a.first_response_met_at IS NULL AND a.first_response_breached_at IS NULL
+@@ -153,7 +155,7 @@ SELECT a.id, a.first_response_deadline_at, c.first_reply_at as conversation_firs
+ a.resolution_deadline_at, c.resolved_at as conversation_resolved_at, c.id as conversation_id, a.first_response_met_at, a.resolution_met_at, a.first_response_breached_at, a.resolution_breached_at
+ FROM applied_slas a
+ JOIN conversations c ON a.conversation_id = c.id and c.sla_policy_id = a.sla_policy_id
+-WHERE a.status = 'pending'::applied_sla_status AND a.conversation_id = $1;
++WHERE c.merged_into_id IS NULL AND a.status = 'pending'::applied_sla_status AND a.conversation_id = $1;
+ 
+ -- name: update-applied-sla-breached-at
+ UPDATE applied_slas SET
+@@ -175,6 +177,7 @@ SELECT 1 FROM conversations WHERE id = ANY($1::INT[]) ORDER BY id FOR UPDATE;
+ -- name: update-conversation-sla-deadline
+ UPDATE conversations c
+ SET next_sla_deadline_at = CASE
++    WHEN c.merged_into_id IS NOT NULL THEN NULL
+     WHEN c.status_id IN (SELECT id FROM conversation_statuses WHERE category = 'resolved') THEN NULL
+ 
+     -- A first reply discharges the first-response deadline before the tick stamps it; LEAST ignores NULLs.
+@@ -211,6 +214,7 @@ SET
+   END,
+   updated_at = NOW()
+ WHERE status = 'pending'::applied_sla_status
++  AND EXISTS (SELECT 1 FROM conversations c WHERE c.id = applied_slas.conversation_id AND c.merged_into_id IS NULL)
+   -- Next-response-only rows have both deadlines NULL and no fr/res outcome to judge; closing them would stamp a status they never earned.
+   AND (first_response_deadline_at IS NOT NULL OR resolution_deadline_at IS NOT NULL)
+   AND (first_response_deadline_at IS NULL OR first_response_met_at IS NOT NULL OR first_response_breached_at IS NOT NULL)
+@@ -229,8 +233,10 @@ INSERT INTO scheduled_sla_notifications (
+ 
+ -- name: get-scheduled-sla-notifications
+ SELECT id, created_at, updated_at, applied_sla_id, sla_event_id, metric, notification_type, recipients, send_at, processed_at
+-FROM scheduled_sla_notifications
++FROM scheduled_sla_notifications n
+ WHERE send_at <= NOW() AND processed_at IS NULL
++  AND EXISTS (SELECT 1 FROM applied_slas a JOIN conversations c ON c.id = a.conversation_id
++      WHERE a.id = n.applied_sla_id AND c.merged_into_id IS NULL)
+ ORDER BY send_at;
+ 
+ -- name: get-applied-sla
+@@ -282,7 +288,9 @@ WHERE id = $1;
+ -- name: insert-next-response-sla-event
+ INSERT INTO sla_events (applied_sla_id, sla_policy_id, type, deadline_at)
+ SELECT $1, $2, 'next_response', $3
+-WHERE NOT EXISTS (
++WHERE EXISTS (SELECT 1 FROM applied_slas a JOIN conversations c ON c.id = a.conversation_id
++  WHERE a.id = $1 AND c.merged_into_id IS NULL)
++AND NOT EXISTS (
+   SELECT 1 FROM sla_events 
+   WHERE applied_sla_id = $1 AND type = 'next_response' AND met_at IS NULL
+ )
+@@ -325,6 +333,7 @@ WHERE id = $1;
+ SELECT e.id, e.created_at, e.updated_at, e.applied_sla_id, e.sla_policy_id, e.type, e.deadline_at, e.met_at, e.breached_at, a.conversation_id
+ FROM sla_events e
+ JOIN applied_slas a ON a.id = e.applied_sla_id
+-WHERE e.status = 'pending'
++JOIN conversations c ON c.id = a.conversation_id
++WHERE c.merged_into_id IS NULL AND e.status = 'pending'
+   AND e.deadline_at IS NOT NULL
+   AND (e.deadline_at <= NOW() OR e.met_at IS NOT NULL);
+diff --git a/schema.sql b/schema.sql
+index 7cc04092..7c7bb33b 100644
+--- a/schema.sql
++++ b/schema.sql
+@@ -321,6 +321,14 @@ CREATE INDEX index_conversations_on_resolved_at ON conversations (resolved_at);
+ CREATE INDEX index_conversations_on_last_message_at ON conversations (last_message_at);
+ CREATE INDEX index_conversations_on_last_message_at_desc ON conversations (last_message_at DESC NULLS LAST);
+ CREATE INDEX index_conversations_on_last_interaction_at ON conversations (last_interaction_at);
++ALTER TABLE conversations
++    ADD COLUMN merged_into_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL CHECK (merged_into_id <> id),
++    ADD COLUMN merged_at TIMESTAMPTZ,
++    ADD COLUMN merged_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
++    ADD COLUMN reply_conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL;
++CREATE INDEX index_conversations_on_merged_into_id ON conversations (merged_into_id) WHERE merged_into_id IS NOT NULL;
++CREATE INDEX index_conversations_on_reply_conversation_id ON conversations (reply_conversation_id) WHERE reply_conversation_id IS NOT NULL;
++
+ CREATE INDEX index_conversations_on_next_sla_deadline_at ON conversations (next_sla_deadline_at);
+ CREATE INDEX index_conversations_on_waiting_since ON conversations (waiting_since);
+ CREATE INDEX index_conversations_on_last_continuity_email_sent_at ON conversations (last_continuity_email_sent_at);
+@@ -328,6 +336,8 @@ CREATE INDEX index_conversations_on_last_inbound_at ON conversations (last_inbou
+ 
+ DROP TABLE IF EXISTS conversation_messages CASCADE;
+ CREATE TABLE conversation_messages (
++    -- Keep the queued delivery identity even if it is later unmerged or deleted.
++    reply_conversation_id BIGINT,
+     id BIGSERIAL PRIMARY KEY,
+     created_at TIMESTAMPTZ DEFAULT NOW(),
+     updated_at TIMESTAMPTZ DEFAULT NOW(),
+@@ -344,6 +354,7 @@ CREATE TABLE conversation_messages (
+     sender_type message_sender_type NOT NULL,
+     meta JSONB DEFAULT '{}'::JSONB NULL
+ );
++CREATE INDEX index_conversation_messages_on_delivery ON conversation_messages ((COALESCE(reply_conversation_id, conversation_id)), created_at DESC, id DESC);
+ CREATE INDEX index_trgm_conversation_messages_on_text_content ON conversation_messages USING GIN (text_content gin_trgm_ops);
+ CREATE INDEX index_conversation_messages_on_conversation_id ON conversation_messages (conversation_id);
+ CREATE INDEX index_conversation_messages_on_created_at ON conversation_messages (created_at);
