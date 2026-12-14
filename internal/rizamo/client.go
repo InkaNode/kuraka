@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -33,6 +35,7 @@ func New(base, key string) *Client {
 type APIError struct {
 	Status        int
 	Code, Message string
+	RetryAfter    time.Duration
 }
 
 func (e *APIError) Error() string {
@@ -60,10 +63,162 @@ type ConnectLink struct {
 	ExpiresAt string `json:"expiresAt"`
 }
 
+type Contact struct {
+	Name      string `json:"name"`
+	Handle    string `json:"handle"`
+	Initials  string `json:"initials"`
+	Color     string `json:"color"`
+	AvatarURL string `json:"avatarUrl"`
+}
+
+type ActorBehalfOf struct {
+	UserID string `json:"userId"`
+	Name   string `json:"name"`
+}
+
+type Actor struct {
+	Type         string         `json:"type"`
+	Agent        string         `json:"agent,omitempty"`
+	Name         string         `json:"name"`
+	AgentID      string         `json:"agentId,omitempty"`
+	UserID       string         `json:"userId,omitempty"`
+	Initials     string         `json:"initials,omitempty"`
+	KeyID        string         `json:"keyId,omitempty"`
+	AutomationID string         `json:"automationId,omitempty"`
+	OnBehalfOf   *ActorBehalfOf `json:"onBehalfOf,omitempty"`
+}
+
+type ReviewReply struct {
+	State string `json:"state"`
+	Issue string `json:"issue"`
+}
+
+type ReviewMedia struct {
+	Type string `json:"type"`
+	URL  string `json:"url"`
+}
+
+type Review struct {
+	Rating *int          `json:"rating"`
+	Media  []ReviewMedia `json:"media"`
+	Reply  *ReviewReply  `json:"reply"`
+}
+
+type Thread struct {
+	ID                string   `json:"id"`
+	ProfileID         string   `json:"profileId"`
+	AccountID         string   `json:"accountId"`
+	Network           string   `json:"network"`
+	Kind              string   `json:"kind"`
+	Review            *Review  `json:"review"`
+	Contact           *Contact `json:"contact"`
+	PostID            string   `json:"postId"`
+	NetworkPostID     string   `json:"networkPostId"`
+	Preview           string   `json:"preview"`
+	LastMessageAt     string   `json:"lastMessageAt"`
+	Unread            bool     `json:"unread"`
+	Status            string   `json:"status"`
+	Assignee          *Actor   `json:"assignee"`
+	Sentiment         string   `json:"sentiment"`
+	ReplyWindowEndsAt string   `json:"replyWindowEndsAt"`
+}
+
+type Attachment struct {
+	Type       string `json:"type"`
+	URL        string `json:"url"`
+	PreviewURL string `json:"previewUrl"`
+}
+
 type Message struct {
+	ID            string       `json:"id"`
+	ThreadID      string       `json:"threadId"`
+	Direction     string       `json:"direction"`
+	Text          string       `json:"text"`
+	Attachments   []Attachment `json:"attachments"`
+	At            string       `json:"at"`
+	SentBy        *Actor       `json:"sentBy"`
+	Author        *Contact     `json:"author"`
+	Delivery      string       `json:"delivery"`
+	DeliveryError string       `json:"deliveryError"`
+	Hidden        bool         `json:"hidden"`
+	Liked         *bool        `json:"liked"`
+	First         bool         `json:"first"`
+}
+
+type NetworkPost struct {
+	ID                 string            `json:"id"`
+	ProfileID          string            `json:"profileId"`
+	AccountID          string            `json:"accountId"`
+	Network            string            `json:"network"`
+	NetworkID          string            `json:"networkId"`
+	Origin             string            `json:"origin"`
+	PostID             string            `json:"postId"`
+	Format             string            `json:"format"`
+	Caption            string            `json:"caption"`
+	URL                string            `json:"url"`
+	ThumbnailURL       string            `json:"thumbnailUrl"`
+	PublishedAt        string            `json:"publishedAt"`
+	DeletedAt          string            `json:"deletedAt"`
+	Metrics            map[string]*int64 `json:"metrics"`
+	MetricsAt          string            `json:"metricsAt"`
+	Details            json.RawMessage   `json:"details"`
+	DetailsAt          string            `json:"detailsAt"`
+	MetricsUnavailable string            `json:"metricsUnavailable"`
+	Promoted           *bool             `json:"promoted"`
+	MetricsFinal       *bool             `json:"metricsFinal"`
+}
+
+type InboxPost struct {
+	Post          NetworkPost `json:"post"`
+	Threads       int         `json:"threads"`
+	Open          int         `json:"open"`
+	Unread        int         `json:"unread"`
+	LastMessageAt string      `json:"lastMessageAt"`
+}
+
+type EventResource struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+}
+
+type ActivityEvent struct {
+	ID       string          `json:"id"`
+	Type     string          `json:"type"`
+	At       string          `json:"at"`
+	Actor    *Actor          `json:"actor"`
+	Summary  string          `json:"summary"`
+	Resource EventResource   `json:"resource"`
+	Data     json.RawMessage `json:"data"`
+}
+
+type ThreadListOptions struct {
+	Status        string
+	Kind          string
+	ProfileID     string
+	AssigneeID    string
+	NetworkPostID string
+	Limit         int
+	Cursor        string
+}
+
+type ThreadDetail struct {
+	Thread     Thread    `json:"thread"`
+	Messages   []Message `json:"messages"`
+	NextCursor string    `json:"nextCursor"`
+}
+
+type EventListOptions struct {
+	Type       string
+	ResourceID string
+	Since      string
+	Until      string
+	Limit      int
+	Cursor     string
+}
+
+type DeleteMessageResult struct {
 	ID            string `json:"id"`
-	Delivery      string `json:"delivery"`
-	DeliveryError string `json:"deliveryError"`
+	ThreadDeleted bool   `json:"threadDeleted"`
 }
 
 type Webhook struct {
@@ -118,10 +273,113 @@ func (c *Client) ConnectLink(ctx context.Context, network, profileID, redirectUR
 	return out, err
 }
 
+// ListThreads returns inbox threads ordered by newest message, with nextCursor.
+func (c *Client) ListThreads(ctx context.Context, opts ThreadListOptions) ([]Thread, string, error) {
+	q := url.Values{}
+	addQuery(q, "status", opts.Status)
+	addQuery(q, "kind", opts.Kind)
+	addQuery(q, "profileId", opts.ProfileID)
+	addQuery(q, "assigneeId", opts.AssigneeID)
+	addQuery(q, "networkPostId", opts.NetworkPostID)
+	if opts.Limit > 0 {
+		q.Set("limit", strconv.Itoa(opts.Limit))
+	}
+	addQuery(q, "cursor", opts.Cursor)
+	var out struct {
+		Items      []Thread `json:"items"`
+		NextCursor string   `json:"nextCursor"`
+	}
+	err := c.do(ctx, http.MethodGet, withQuery("/inbox/threads", q), nil, &out)
+	return out.Items, out.NextCursor, err
+}
+
+// GetThread returns thread metadata and a page of messages (oldest first in page),
+// with nextCursor passed back as before for older messages.
+func (c *Client) GetThread(ctx context.Context, id string, limit int, before string) (ThreadDetail, error) {
+	q := url.Values{}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	addQuery(q, "before", before)
+	var out ThreadDetail
+	err := c.do(ctx, http.MethodGet, withQuery("/inbox/threads/"+url.PathEscape(id), q), nil, &out)
+	return out, err
+}
+
+// ListInboxPosts returns commented posts, with nextCursor.
+func (c *Client) ListInboxPosts(ctx context.Context, profileID string, limit int, cursor string) ([]InboxPost, string, error) {
+	q := url.Values{}
+	addQuery(q, "profileId", profileID)
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	addQuery(q, "cursor", cursor)
+	var out struct {
+		Items      []InboxPost `json:"items"`
+		NextCursor string      `json:"nextCursor"`
+	}
+	err := c.do(ctx, http.MethodGet, withQuery("/inbox/posts", q), nil, &out)
+	return out.Items, out.NextCursor, err
+}
+
+func (c *Client) GetNetworkPost(ctx context.Context, id string) (NetworkPost, error) {
+	var out NetworkPost
+	err := c.do(ctx, http.MethodGet, "/network-posts/"+url.PathEscape(id), nil, &out)
+	return out, err
+}
+
+func (c *Client) ListEvents(ctx context.Context, opts EventListOptions) ([]ActivityEvent, string, error) {
+	q := url.Values{}
+	addQuery(q, "type", opts.Type)
+	addQuery(q, "resourceId", opts.ResourceID)
+	addQuery(q, "since", opts.Since)
+	addQuery(q, "until", opts.Until)
+	if opts.Limit > 0 {
+		q.Set("limit", strconv.Itoa(opts.Limit))
+	}
+	addQuery(q, "cursor", opts.Cursor)
+	var out struct {
+		Items      []ActivityEvent `json:"items"`
+		NextCursor string          `json:"nextCursor"`
+	}
+	err := c.do(ctx, http.MethodGet, withQuery("/events", q), nil, &out)
+	return out.Items, out.NextCursor, err
+}
+
 // Reply sends a text of up to 2000 characters in an inbox thread.
 func (c *Client) Reply(ctx context.Context, threadID, text string) (Message, error) {
+	return c.ReplyWithOptions(ctx, threadID, text, "", "")
+}
+
+// ReplyWithOptions sends a reply with optional retryOf message id and Idempotency-Key.
+func (c *Client) ReplyWithOptions(ctx context.Context, threadID, text, retryOf, idempotencyKey string) (Message, error) {
+	body := map[string]string{"text": text}
+	if retryOf != "" {
+		body["retryOf"] = retryOf
+	}
 	var out Message
-	err := c.do(ctx, http.MethodPost, "/inbox/threads/"+url.PathEscape(threadID)+"/messages", map[string]string{"text": text}, &out)
+	err := c.doWithHeaders(ctx, http.MethodPost, "/inbox/threads/"+url.PathEscape(threadID)+"/messages", idempotencyHeaders(idempotencyKey), body, &out)
+	return out, err
+}
+
+func (c *Client) SetMessageHidden(ctx context.Context, threadID, messageID string, hidden bool) (Message, error) {
+	var out Message
+	path := "/inbox/threads/" + url.PathEscape(threadID) + "/messages/" + url.PathEscape(messageID)
+	err := c.do(ctx, http.MethodPatch, path, map[string]bool{"hidden": hidden}, &out)
+	return out, err
+}
+
+func (c *Client) DeleteMessage(ctx context.Context, threadID, messageID string) (DeleteMessageResult, error) {
+	var out DeleteMessageResult
+	path := "/inbox/threads/" + url.PathEscape(threadID) + "/messages/" + url.PathEscape(messageID)
+	err := c.do(ctx, http.MethodDelete, path, nil, &out)
+	return out, err
+}
+
+func (c *Client) SetMessageLiked(ctx context.Context, threadID, messageID string, liked bool, idempotencyKey string) (Message, error) {
+	var out Message
+	path := "/inbox/threads/" + url.PathEscape(threadID) + "/messages/" + url.PathEscape(messageID) + "/like"
+	err := c.doWithHeaders(ctx, http.MethodPost, path, idempotencyHeaders(idempotencyKey), map[string]bool{"liked": liked}, &out)
 	return out, err
 }
 
@@ -151,7 +409,52 @@ func (c *Client) DeleteWebhook(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, "/webhooks/"+url.PathEscape(id), nil, nil)
 }
 
+func addQuery(q url.Values, k, v string) {
+	if v != "" {
+		q.Set(k, v)
+	}
+}
+
+func withQuery(path string, q url.Values) string {
+	if len(q) == 0 {
+		return path
+	}
+	return path + "?" + q.Encode()
+}
+
+func idempotencyHeaders(key string) map[string]string {
+	if key == "" {
+		return nil
+	}
+	return map[string]string{"Idempotency-Key": key}
+}
+
+func parseRetryAfter(v string, now time.Time) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(v); err == nil {
+		if secs < 0 {
+			return 0
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		d := t.Sub(now)
+		if d < 0 {
+			return 0
+		}
+		return d
+	}
+	return 0
+}
+
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
+	return c.doWithHeaders(ctx, method, path, nil, in, out)
+}
+
+func (c *Client) doWithHeaders(ctx context.Context, method, path string, headers map[string]string, in, out any) error {
 	var body io.Reader
 	if in != nil {
 		data, err := json.Marshal(in)
@@ -167,6 +470,9 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	req.Header.Set("Authorization", "Bearer "+c.key)
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -185,7 +491,11 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 			} `json:"error"`
 		}
 		_ = json.Unmarshal(data, &e)
-		return &APIError{Status: resp.StatusCode, Code: e.Error.Code, Message: e.Error.Message}
+		ae := &APIError{Status: resp.StatusCode, Code: e.Error.Code, Message: e.Error.Message}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			ae.RetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+		}
+		return ae
 	}
 	if out == nil {
 		return nil
