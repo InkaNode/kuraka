@@ -12,49 +12,54 @@ Kuraka-Missing-Es: La administración de correo mantiene el nombre, logo, ícono
 Kuraka-Adds-En: The mail admin shows Kuraka's name, logo, icon and colors.
 Kuraka-Adds-Es: La administración de correo muestra el nombre, logo, ícono y colores de Kuraka.
 ---
- src/hooks/useDocumentTitle.ts | 13 ++++++--
- src/index.css                 | 29 ++++++++++++++++-
- src/lib/kurakaBranding.ts     | 61 +++++++++++++++++++++++++++++++++++
- src/lib/logoCache.ts          | 17 ++++++----
- src/main.tsx                  |  1 +
- 5 files changed, 112 insertions(+), 9 deletions(-)
+ src/data/branding.ts      | 20 ++++++++++++++++++-
+ src/index.css             | 26 +++++++++++++++++++++++++
+ src/lib/kurakaBranding.ts | 41 +++++++++++++++++++++++++++++++++++++++
+ src/main.tsx              |  1 +
+ 4 files changed, 87 insertions(+), 1 deletion(-)
  create mode 100644 src/lib/kurakaBranding.ts
 
-diff --git a/src/hooks/useDocumentTitle.ts b/src/hooks/useDocumentTitle.ts
-index 3a8255b..f9b78d4 100644
---- a/src/hooks/useDocumentTitle.ts
-+++ b/src/hooks/useDocumentTitle.ts
-@@ -5,14 +5,23 @@
-  */
+diff --git a/src/data/branding.ts b/src/data/branding.ts
+index 544d94b..36bf0e7 100644
+--- a/src/data/branding.ts
++++ b/src/data/branding.ts
+@@ -6,6 +6,7 @@
  
- import { useEffect } from 'react';
-+import { getKurakaBranding, kurakaBranding } from '@/lib/kurakaBranding';
+ import { useQuery } from '@tanstack/react-query';
+ import { brandingKeys } from '@/data/keys';
++import { kurakaBranding } from '@/lib/kurakaBranding';
+ import { cachedBranding, fetchBranding, type PublicBrand } from '@/services/branding';
+ import { useAuthStore } from '@/stores/authStore';
  
- const APP_NAME = 'Stalwart WebUI';
- 
- export function useDocumentTitle(title?: string | null) {
-   useEffect(() => {
--    document.title = title ? `${title} · ${APP_NAME}` : APP_NAME;
-+    let active = true;
-+    const applyTitle = () => {
-+      if (!active) return;
-+      const name = getKurakaBranding()?.name || APP_NAME;
-+      document.title = title ? `${title} · ${name}` : name;
-+    };
-+    applyTitle();
-+    void kurakaBranding.then(applyTitle);
-     return () => {
--      document.title = APP_NAME;
-+      active = false;
-+      document.title = getKurakaBranding()?.name || APP_NAME;
-     };
-   }, [title]);
+@@ -41,5 +42,22 @@ export function useBrand(): BrandState {
+     initialDataUpdatedAt: 0,
+     placeholderData: (previous) => previous,
+   });
+-  return { brand: query.data ?? null, loading: query.isPending };
++  const { data: kuraka } = useQuery({
++    queryKey: ['kuraka-branding'],
++    queryFn: () => kurakaBranding,
++    staleTime: Infinity,
++  });
++  const brand = query.data ?? null;
++  return {
++    brand: kuraka
++      ? {
++          displayName: kuraka.name || brand?.displayName || null,
++          logo: kuraka.logo || brand?.logo || null,
++          logoDark: kuraka.logo ? null : (brand?.logoDark ?? null),
++          icon: kuraka.icon || brand?.icon || null,
++          style: brand?.style ?? null,
++        }
++      : brand,
++    loading: query.isPending,
++  };
  }
 diff --git a/src/index.css b/src/index.css
-index 325420b..465f2b4 100644
+index 28bad54..a634fcf 100644
 --- a/src/index.css
 +++ b/src/index.css
-@@ -160,6 +160,34 @@
+@@ -160,6 +160,32 @@
    --chart-5: #9e9ea4;
  }
  
@@ -67,10 +72,9 @@ index 325420b..465f2b4 100644
 +  --highlight: color-mix(in srgb, var(--kuraka-color) 16%, #ffffff);
 +  --highlight-foreground: var(--kuraka-color, #bf1f45);
 +  --highlight-strong: color-mix(in srgb, var(--kuraka-color) 28%, #ffffff);
-+  --shadow-primary: 0 8px 20px -12px color-mix(in srgb, var(--kuraka-color) 80%, transparent);
 +}
 +
-+.dark[data-kuraka-color] {
++:root.dark[data-kuraka-color] {
 +  --primary: var(--kuraka-color, #db2d54);
 +  --primary-hover: color-mix(in srgb, var(--kuraka-color) 85%, #fff);
 +  --primary-foreground: var(--kuraka-color-foreground, #ffffff);
@@ -79,7 +83,6 @@ index 325420b..465f2b4 100644
 +  --highlight: color-mix(in srgb, var(--kuraka-color) 18%, #121213);
 +  --highlight-foreground: var(--kuraka-color, #ff8199);
 +  --highlight-strong: color-mix(in srgb, var(--kuraka-color) 32%, #121213);
-+  --shadow-primary: 0 8px 20px -12px color-mix(in srgb, var(--kuraka-color) 80%, transparent);
 +}
 +
 +@theme {
@@ -89,20 +92,12 @@ index 325420b..465f2b4 100644
  @theme inline {
    --color-background: var(--background);
    --color-foreground: var(--foreground);
-@@ -237,7 +265,6 @@
-   --shadow-lift: inset 0 1px 0 var(--hi), 0 2px 4px var(--shadow-c2), 0 22px 40px -22px var(--shadow-c);
-   --shadow-pop: inset 0 1px 0 var(--hi), 0 2px 6px var(--shadow-c2), 0 26px 50px -16px var(--shadow-c);
-   --shadow-ink: inset 0 0 0 1px var(--ink-edge), 0 2px 6px var(--shadow-c2), 0 26px 50px -16px var(--shadow-c);
--  --shadow-primary: 0 8px 20px -12px rgb(219 45 84 / 0.8);
- 
-   --font-sans:
-     'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
 diff --git a/src/lib/kurakaBranding.ts b/src/lib/kurakaBranding.ts
 new file mode 100644
-index 0000000..965524c
+index 0000000..229517c
 --- /dev/null
 +++ b/src/lib/kurakaBranding.ts
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,41 @@
 +type KurakaBranding = {
 +  name?: string;
 +  logo?: string;
@@ -110,12 +105,6 @@ index 0000000..965524c
 +  color?: string;
 +  disabled?: boolean;
 +};
-+
-+let config: KurakaBranding | null = null;
-+
-+export function getKurakaBranding(): KurakaBranding | null {
-+  return config;
-+}
 +
 +export const kurakaBranding = fetch('/_kuraka/addon/stalwart.json')
 +  .then(async (response) => {
@@ -132,7 +121,7 @@ index 0000000..965524c
 +    )
 +      return null;
 +
-+    const { color, icon: iconUrl } = branding;
++    const { color } = branding;
 +    if (color && /^#[\da-f]{6}$/i.test(color)) {
 +      const channels = [1, 3, 5].map((offset) => {
 +        const channel = parseInt(color.slice(offset, offset + 2), 16) / 255;
@@ -147,61 +136,11 @@ index 0000000..965524c
 +      root.style.setProperty('--kuraka-color-foreground', foreground);
 +      root.dataset.kurakaColor = '';
 +    }
-+    if (iconUrl) {
-+      const icons = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]'));
-+      if (!icons.length) {
-+        const icon = document.createElement('link');
-+        icon.rel = 'icon';
-+        document.head.appendChild(icon);
-+        icons.push(icon);
-+      }
-+      icons.forEach((icon) => {
-+        icon.href = iconUrl;
-+        icon.removeAttribute('type');
-+      });
-+    }
-+    config = branding;
-+    return config;
++    return branding;
 +  })
 +  .catch(() => null);
-diff --git a/src/lib/logoCache.ts b/src/lib/logoCache.ts
-index 457706f..90af606 100644
---- a/src/lib/logoCache.ts
-+++ b/src/lib/logoCache.ts
-@@ -5,6 +5,7 @@
-  */
- 
- import { getApiBaseUrl } from '@/services/api';
-+import { kurakaBranding } from './kurakaBranding';
- 
- export type LogoState = { status: 'loading' } | { status: 'custom'; url: string } | { status: 'default' };
- 
-@@ -26,13 +27,17 @@ export function subscribeToLogo(listener: () => void): () => void {
- export function loadLogoOnce(): void {
-   if (started) return;
-   started = true;
--  fetch(`${getApiBaseUrl()}/logo`)
--    .then(async (response) => {
--      const contentType = response.headers.get('content-type') ?? '';
--      if (!response.ok || !contentType.startsWith('image/')) return null;
--      return URL.createObjectURL(await response.blob());
-+  kurakaBranding
-+    .then((branding) => {
-+      if (branding?.logo) return branding.logo;
-+      return fetch(`${getApiBaseUrl()}/logo`)
-+        .then(async (response) => {
-+          const contentType = response.headers.get('content-type') ?? '';
-+          if (!response.ok || !contentType.startsWith('image/')) return null;
-+          return URL.createObjectURL(await response.blob());
-+        })
-+        .catch(() => null);
-     })
--    .catch(() => null)
-     .then((url) => {
-       state = url ? { status: 'custom', url } : { status: 'default' };
-       listeners.forEach((notify) => notify());
 diff --git a/src/main.tsx b/src/main.tsx
-index 901223b..06d15a0 100644
+index 8855917..0944be4 100644
 --- a/src/main.tsx
 +++ b/src/main.tsx
 @@ -9,6 +9,7 @@ import { createRoot } from 'react-dom/client';
