@@ -68,7 +68,18 @@ You need a VPS with 2 GB of RAM or more, Docker with Compose, ports 25, 80, 443,
 
 ## Versions
 
-### 0.5.3 (2026-12-13, current)
+### 0.5.4 (2026-12-13, current)
+
+This release fixes WhatsApp replies to customers who hide their phone number.
+
+#### Kuraka
+
+- Keep WhatsApp contacts known only by a hidden ID across restarts, and find the ones seen before, so replies through numbers connected by QR code reach them after an update.
+
+<details>
+<summary>Older versions</summary>
+
+### 0.5.3 (2026-12-13)
 
 This release lets WhatsApp inboxes connected by QR code send free text at any time.
 
@@ -79,9 +90,6 @@ This release lets WhatsApp inboxes connected by QR code send free text at any ti
 #### Kuraka
 
 - Mark WhatsApp inboxes connected by QR code in Libredesk, including existing ones when Kuraka starts.
-
-<details>
-<summary>Older versions</summary>
 
 ### 0.5.2 (2026-12-06)
 
