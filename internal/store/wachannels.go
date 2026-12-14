@@ -83,3 +83,17 @@ func (s *Store) ListWAChannels(ctx context.Context, domainID int64) ([]WAChannel
 func (s *Store) DeleteWAChannel(ctx context.Context, id int64) error {
 	return s.execOne(ctx, "delete whatsapp channel", `DELETE FROM wa_channels WHERE id = ?`, id)
 }
+
+func (s *Store) SaveWALID(ctx context.Context, channelID int64, lid string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO wa_channel_lids (wa_channel_id, lid) VALUES (?, ?)
+		ON CONFLICT (wa_channel_id, lid) DO NOTHING`, channelID, lid)
+	return storeError("save whatsapp channel lid", err)
+}
+
+func (s *Store) HasWALID(ctx context.Context, channelID int64, lid string) (bool, error) {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM wa_channel_lids WHERE wa_channel_id = ? AND lid = ?
+	)`, channelID, lid).Scan(&exists)
+	return exists, storeError("check whatsapp channel lid", err)
+}

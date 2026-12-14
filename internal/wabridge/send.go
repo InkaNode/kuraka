@@ -116,7 +116,10 @@ func (b *Bridge) send(ctx context.Context, s *session, req graphMessage) (id, to
 	if err != nil {
 		return "", "", err
 	}
-	chat := s.recipient(to)
+	chat, err := b.recipient(ctx, s, cli, to)
+	if err != nil {
+		return "", "", err
+	}
 	resp, err := cli.SendMessage(ctx, chat, msg)
 	if err != nil {
 		return "", "", err

@@ -28,30 +28,64 @@ func directChat(jid types.JID) bool {
 // waID is the phone number (the Cloud API wa_id) of a chat or sender. WhatsApp
 // may only give a LID; the bridge then uses that and remembers it, so a reply
 // to it goes back to the same chat.
-func (s *session) waID(cli *whatsmeow.Client, jid, alt types.JID) string {
+func (b *Bridge) waID(ctx context.Context, s *session, cli *whatsmeow.Client, jid, alt types.JID) string {
 	if jid.Server == types.HiddenUserServer {
 		if alt.Server == types.DefaultUserServer {
 			return alt.User
 		}
-		if pn, err := cli.Store.LIDs.GetPNForLID(context.Background(), jid); err == nil && !pn.IsEmpty() {
+		if pn, err := cli.Store.LIDs.GetPNForLID(ctx, jid); err == nil && !pn.IsEmpty() {
 			return pn.User
 		}
-		s.mu.Lock()
-		s.lids[jid.User] = true
-		s.mu.Unlock()
+		b.rememberLID(ctx, s, jid.User)
 	}
 	return jid.User
 }
 
-// recipient is the chat to send to for a Cloud API "to" number.
-func (s *session) recipient(to string) types.JID {
+func (b *Bridge) rememberLID(ctx context.Context, s *session, lid string) {
 	s.mu.Lock()
-	lid := s.lids[to]
-	s.mu.Unlock()
-	if lid {
-		return types.NewJID(to, types.HiddenUserServer)
+	defer s.mu.Unlock()
+	if s.lids[lid] {
+		return
 	}
-	return types.NewJID(to, types.DefaultUserServer)
+	if err := b.st.SaveWALID(ctx, s.id, lid); err != nil {
+		b.log.Warn("whatsapp lid not saved", "channel", s.id, "error", err)
+		return
+	}
+	s.lids[lid] = true
+}
+
+// recipient is the chat to send to for a Cloud API "to" number.
+func (b *Bridge) recipient(ctx context.Context, s *session, cli *whatsmeow.Client, to string) (types.JID, error) {
+	lid := types.NewJID(to, types.HiddenUserServer)
+	s.mu.Lock()
+	known := s.lids[to]
+	s.mu.Unlock()
+	if known {
+		return lid, nil
+	}
+	known, err := b.st.HasWALID(ctx, s.id, to)
+	if err != nil {
+		return types.EmptyJID, err
+	}
+	if known {
+		s.mu.Lock()
+		s.lids[to] = true
+		s.mu.Unlock()
+		return lid, nil
+	}
+	pn, err := cli.Store.LIDs.GetPNForLID(ctx, lid)
+	if err != nil || !pn.IsEmpty() {
+		return pn, err
+	}
+	contact, err := cli.Store.Contacts.GetContact(ctx, lid)
+	if err != nil {
+		return types.EmptyJID, err
+	}
+	if contact.Found {
+		b.rememberLID(ctx, s, to)
+		return lid, nil
+	}
+	return types.NewJID(to, types.DefaultUserServer), nil
 }
 
 func preview(text string) string {
@@ -71,7 +105,7 @@ func (b *Bridge) receive(s *session, cli *whatsmeow.Client, e *events.Message) {
 	}
 	ctx, cancel := context.WithTimeout(b.ctx, 5*time.Minute)
 	defer cancel()
-	m := inbound{ID: info.ID, From: s.waID(cli, info.Chat, info.SenderAlt), Name: info.PushName, At: info.Timestamp}
+	m := inbound{ID: info.ID, From: b.waID(ctx, s, cli, info.Chat, info.SenderAlt), Name: info.PushName, At: info.Timestamp}
 	msg := e.Message
 	var dl whatsmeow.DownloadableMessage
 	var size uint64

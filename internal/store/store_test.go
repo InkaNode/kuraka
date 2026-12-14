@@ -493,3 +493,30 @@ func TestContextCancellation(t *testing.T) {
 	_, err = s.GetUser(ctx, 1)
 	mustErrorIs(t, err, context.Canceled)
 }
+
+func TestWAChannelLIDs(t *testing.T) {
+	s := newTestStore(t)
+	tenant := makeTenant(t, s, "Tenant")
+	domain := makeDomain(t, s, tenant.ID, "example.com")
+	desk, err := s.CreateHelpdesk(testContext, Helpdesk{TenantID: tenant.ID, Kind: "libredesk", Name: "Desk", URL: "https://desk.example.com"})
+	mustOK(t, err)
+	channel, err := s.CreateWAChannel(testContext, WAChannel{DomainID: domain.ID, HelpdeskID: desk.ID, PhoneNumberID: "1", WABAID: "2"})
+	mustOK(t, err)
+	other, err := s.CreateWAChannel(testContext, WAChannel{DomainID: domain.ID, HelpdeskID: desk.ID, PhoneNumberID: "3", WABAID: "4"})
+	mustOK(t, err)
+
+	const lid = "555"
+	mustOK(t, s.SaveWALID(testContext, channel.ID, lid))
+	mustOK(t, s.SaveWALID(testContext, channel.ID, lid))
+	found, err := s.HasWALID(testContext, channel.ID, lid)
+	mustOK(t, err)
+	mustEqual(t, found, true)
+	found, err = s.HasWALID(testContext, other.ID, lid)
+	mustOK(t, err)
+	mustEqual(t, found, false)
+
+	mustOK(t, s.DeleteWAChannel(testContext, channel.ID))
+	found, err = s.HasWALID(testContext, channel.ID, lid)
+	mustOK(t, err)
+	mustEqual(t, found, false)
+}

@@ -2,15 +2,22 @@ package wabridge
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/types"
 
 	kstore "github.com/InkaNode/kuraka/internal/store"
 )
@@ -262,15 +269,66 @@ func TestMediaRoundTrip(t *testing.T) {
 	}
 }
 
-// A first message to a number the bridge never chatted with goes to its phone-number chat. Only a contact
-// WhatsApp identified by a LID is sent to by LID.
-func TestRecipientForNewNumber(t *testing.T) {
-	s := &session{lids: map[string]bool{"555": true}}
-	if got := s.recipient("593991234567"); got.String() != "593991234567@s.whatsapp.net" {
-		t.Errorf("new number: %s", got)
+type recipientStore struct {
+	store.LIDStore
+	store.ContactStore
+}
+
+func (recipientStore) GetPNForLID(_ context.Context, lid types.JID) (types.JID, error) {
+	if lid.String() == "777@lid" {
+		return types.NewJID("593991234568", types.DefaultUserServer), nil
 	}
-	if got := s.recipient("555"); got.String() != "555@lid" {
-		t.Errorf("lid contact: %s", got)
+	return types.EmptyJID, nil
+}
+
+func (recipientStore) GetContact(_ context.Context, jid types.JID) (types.ContactInfo, error) {
+	return types.ContactInfo{Found: jid.String() == "666@lid"}, nil
+}
+
+func TestRecipientAfterRestart(t *testing.T) {
+	ctx := t.Context()
+	st, err := kstore.Open(filepath.Join(t.TempDir(), "kuraka.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	tenant, err := st.CreateTenant(ctx, "Tenant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	domain, err := st.CreateDomain(ctx, tenant.ID, "example.com", "sid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	desk, err := st.CreateHelpdesk(ctx, kstore.Helpdesk{TenantID: tenant.ID, Kind: "libredesk", Name: "Desk", URL: "https://desk.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	channel, err := st.CreateWAChannel(ctx, kstore.WAChannel{DomainID: domain.ID, HelpdeskID: desk.ID, PhoneNumberID: "1", WABAID: "2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &Bridge{st: st, log: slog.Default()}
+	cli := &whatsmeow.Client{Store: &store.Device{LIDs: recipientStore{}, Contacts: recipientStore{}}}
+	s := &session{id: channel.ID, lids: map[string]bool{}}
+	if got := b.waID(ctx, s, cli, types.NewJID("555", types.HiddenUserServer), types.EmptyJID); got != "555" {
+		t.Fatalf("inbound wa_id = %q, want 555", got)
+	}
+
+	s = &session{id: channel.ID, lids: map[string]bool{}}
+	for _, tc := range []struct{ to, want string }{
+		{"555", "555@lid"},
+		{"666", "666@lid"},
+		{"777", "593991234568@s.whatsapp.net"},
+		{"593991234567", "593991234567@s.whatsapp.net"},
+	} {
+		got, err := b.recipient(ctx, s, cli, tc.to)
+		if err != nil || got.String() != tc.want {
+			t.Errorf("recipient(%q) = %s, %v, want %s", tc.to, got, err, tc.want)
+		}
+	}
+	if found, err := st.HasWALID(ctx, channel.ID, "666"); err != nil || !found {
+		t.Errorf("recovered LID saved = %v, %v", found, err)
 	}
 }
 
