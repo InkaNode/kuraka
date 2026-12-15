@@ -74,13 +74,13 @@ index 5663756..7d1ed66 100644
                  <DropdownMenuItem onClick={() => setUpsellOpen(true)}>
                    <Sparkles aria-hidden="true" className="mr-2 h-4 w-4" />
 diff --git a/src/hooks/useGlobalSearch.ts b/src/hooks/useGlobalSearch.ts
-index e9b084e..fa8f687 100644
+index 9d94b9f..9e0b7af 100644
 --- a/src/hooks/useGlobalSearch.ts
 +++ b/src/hooks/useGlobalSearch.ts
 @@ -10,6 +10,8 @@ import { List, Plus, Settings } from 'lucide-react';
  import { useSchemaStore, type SearchIndexEntry } from '@/stores/schemaStore';
  import { usePermissionCheckers } from '@/hooks/usePermissions';
- import { isCreateOnly } from '@/lib/permissions';
+ import { navigationAction } from '@/lib/permissions';
 +import { isHiddenView } from '@/lib/kuraka';
 +import { isLinkEnterprise } from '@/lib/layout';
  import { resolveObject } from '@/lib/schemaResolver';
@@ -91,17 +91,17 @@ index e9b084e..fa8f687 100644
        const resolved = resolveObject(schema, entry.viewName);
        if (!resolved) return false;
 +      if (isHiddenView(entry.viewName, isLinkEnterprise(schema, entry.viewName))) return false;
-       return hasObjectPermission(
-         resolved.permissionPrefix,
-         isCreateOnly(schema, resolved.permissionPrefix) ? 'Create' : 'Get',
+       return hasObjectPermission(resolved.permissionPrefix, navigationAction(schema, resolved));
+     });
+ 
 diff --git a/src/i18n/en.json b/src/i18n/en.json
-index 04e2c3b..4fe2a77 100644
+index 3ff13f4..714f400 100644
 --- a/src/i18n/en.json
 +++ b/src/i18n/en.json
-@@ -810,5 +810,8 @@
-     "light": "Light",
+@@ -1218,5 +1218,8 @@
      "dark": "Dark",
-     "previewNote": "Uses the values in this form. Empty fields show the built-in look."
+     "previewNote": "Uses the values in this form. Empty fields show the built-in look.",
+     "logoSvgText": "This SVG contains text, which emails cannot display. Emails show the brand name instead of this logo, or the logo without its text when no display name is set. Convert the text to outlines to use the full logo in emails."
 +  },
 +  "kuraka": {
 +    "showAll": "Show Kuraka and Enterprise items"
@@ -161,13 +161,13 @@ index 0000000..3c811bf
 +  return !showAllViews() && (enterprise || KURAKA_VIEWS.has(viewName));
 +}
 diff --git a/src/lib/layout.ts b/src/lib/layout.ts
-index 83f4358..226f9c5 100644
+index 65f371f..3f35e3a 100644
 --- a/src/lib/layout.ts
 +++ b/src/lib/layout.ts
 @@ -7,6 +7,7 @@
  import type { Layout, LayoutSubItem, Schema } from '@/types/schema';
  import { resolveObject } from '@/lib/schemaResolver';
- import { isCommunityEdition, isCreateOnly } from '@/lib/permissions';
+ import { isCommunityEdition, navigationAction } from '@/lib/permissions';
 +import { isHiddenView } from '@/lib/kuraka';
  import { CUSTOM_COMPONENT_PREFIX, matchRoutePage } from '@/extensions/pages';
  
