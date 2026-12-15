@@ -4,6 +4,19 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-14
+
+### Added
+
+- **Merge conversations**: agents can merge cases about the same request into one, read their combined history, choose the channel replies go out through, and separate them again.
+- **Comments, reviews and Bluesky messages**: through Rizamo, comments on the posts of Instagram, Facebook, Threads, LinkedIn, TikTok, YouTube, Bluesky and Telegram, Google reviews and Bluesky direct messages reach the helpdesk. On the domain page, **Comments, reviews and Bluesky** connects accounts and gives each one an inbox per type. Agents see the post or the review, reply with text within each network's limit, and hide, like or delete comments on the network.
+- **Who connects Rizamo accounts**: Rizamo bills the team for each new account, so in **Integrations > Rizamo** the superadmin chooses which tenants' admins can connect new accounts. After the update no tenant can, until the superadmin checks it. Reconnecting an account the tenant already has is always allowed.
+
+### Changed
+
+- **Helpdesk update**: social inboxes need the new Libredesk image and its relay setting. **System > Updates** offers both for every helpdesk.
+- **Rizamo webhook**: it now also receives replies and reviews. Kuraka replaces the old webhook when it starts, and every 15 minutes fetches events the webhook missed.
+
 ## [0.5.5] - 2026-12-13
 
 ### Added

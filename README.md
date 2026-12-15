@@ -68,7 +68,30 @@ You need a VPS with 2 GB of RAM or more, Docker with Compose, ports 25, 80, 443,
 
 ## Versions
 
-### 0.5.5 (2026-12-13, current)
+### 0.6.0 (2026-12-14, current)
+
+This release merges conversations and brings comments, Google reviews and Bluesky messages from Rizamo to the helpdesk.
+
+#### Libredesk patches
+
+- Merge and separate conversations, read their combined history and reply through the chosen channel.
+- Add `social` inboxes: one conversation per Rizamo thread with its post or review, text replies within each network's limit, and hiding, liking or deleting comments on the network.
+
+#### Kuraka
+
+- Add **Comments, reviews and Bluesky** to the domain page: connect accounts of every network but X and Pinterest, reconnect them, and give each account one inbox per type (comments, Google reviews, Bluesky messages).
+- Let the superadmin choose in **Integrations > Rizamo** which tenants can connect new accounts, which Rizamo bills. All are off after the update.
+- Deliver threads to social inboxes with signed webhooks, relay replies and moderation to Rizamo, and fetch events the webhook missed every 15 minutes.
+
+#### Deployment
+
+- Add `LIBREDESK_SOCIAL__RELAY_URL` to helpdesk bundles. **System > Updates** applies it with the new Libredesk image (settings version 2).
+- Block `/social-relay` on the panel host in `deploy/Caddyfile`.
+
+<details>
+<summary>Older versions</summary>
+
+### 0.5.5 (2026-12-13)
 
 This release adds inbox signatures, moves the webmail to Stalwart WebUI `v2.2.0` and fixes info tips.
 
@@ -85,9 +108,6 @@ This release adds inbox signatures, moves the webmail to Stalwart WebUI `v2.2.0`
 - Accept WebUI `v2.2.x` and offer it in **System > Updates**.
 - Follow Stalwart 1.2.4's views schema redirect, so the webmail keeps Kuraka's design, and keep the brand color in dark mode.
 - Open info tips next to their icon.
-
-<details>
-<summary>Older versions</summary>
 
 ### 0.5.4 (2026-12-13)
 
