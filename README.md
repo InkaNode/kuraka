@@ -68,7 +68,20 @@ You need a VPS with 2 GB of RAM or more, Docker with Compose, ports 25, 80, 443,
 
 ## Versions
 
-### 0.6.0 (2026-12-14, current)
+### 0.6.1 (2026-12-15, current)
+
+This release adds signatures by tag and supports Stalwart 1.3.
+
+#### Libredesk patches
+
+- Signatures by conversation tag, a signature for live chat inboxes, and email signature images by URL, at most 200 px wide.
+
+#### Kuraka
+
+- Offer Stalwart 1.3.x in **System > Updates** once the web interface is on 2.3.
+- Stop showing webmail design reports stored by earlier Kuraka releases.
+
+### 0.6.0 (2026-12-14)
 
 This release merges conversations and brings comments, Google reviews and Bluesky messages from Rizamo to the helpdesk.
 

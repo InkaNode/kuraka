@@ -4,6 +4,22 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-15
+
+### Added
+
+- **Signatures by tag**: in **Admin > Inboxes > Edit inbox**, under **Signature**, **Signatures by tag** pairs a tag with a signature. A reply in a conversation with one of those tags gets that signature instead of the normal one; when several match, the first in the list wins. The composer shows the signature that will be sent and follows tag changes. **No signature** still removes it. Automation replies keep going out without a signature.
+- **Live chat signature**: live chat inboxes get the **Signature** field and signatures by tag.
+- **Signature image by URL**: email signatures take an image by `https` URL as well as by upload, and signature images are at most 200 px wide.
+
+### Changed
+
+- **Stalwart 1.3**: **System > Updates** offers Stalwart 1.3.x. It asks to update the web interface to 2.3 first, as Stalwart's upgrade notes require, and restarts Stalwart once with the new role permissions.
+
+### Fixed
+
+- **Webmail design status**: a failed design check stored by an earlier Kuraka release, such as "View schema", no longer shows **Original design** after the update. The webmail is checked again the next time an admin opens it.
+
 ## [0.6.0] - 2026-12-14
 
 ### Added
