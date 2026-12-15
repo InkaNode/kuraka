@@ -2,6 +2,21 @@ package addons
 
 import "testing"
 
+func TestWebUINeeded(t *testing.T) {
+	for _, tc := range []struct{ tag, webui, want string }{
+		{"v1.3.0", "v2.2.0", "2.3"},
+		{"v1.3.0", "v2.3.0", ""},
+		{"v1.3.2", "v3.0.0", ""},
+		{"v1.3.0", "", ""},
+		{"v1.2.4", "v2.0.6", ""},
+		{"v1.3.0", "junk", "2.3"},
+	} {
+		if got := WebUINeeded(tc.tag, tc.webui); got != tc.want {
+			t.Errorf("WebUINeeded(%q, %q) = %q, want %q", tc.tag, tc.webui, got, tc.want)
+		}
+	}
+}
+
 func TestAllows(t *testing.T) {
 	for _, tc := range []struct {
 		component, tag string

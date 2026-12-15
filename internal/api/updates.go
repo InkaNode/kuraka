@@ -497,6 +497,18 @@ func (s *Server) updateStalwart(_ http.ResponseWriter, r *http.Request) (any, er
 	if !addons.Allows("stalwart", latest) {
 		return nil, conflict("Waiting for a Kuraka update that supports " + latest)
 	}
+	webui, err := s.st.GetSetting(r.Context(), webuiVersionSetting)
+	if err != nil {
+		return nil, err
+	}
+	if applied, err := s.st.GetSetting(r.Context(), webuiSetting); err != nil {
+		return nil, err
+	} else if applied != "" && webui == "" {
+		webui = "v2.0.6" // releases before 0.3.1 stored no version
+	}
+	if need := addons.WebUINeeded(latest, webui); need != "" {
+		return nil, conflict("Update the web interface to " + need + " before Stalwart " + latest)
+	}
 	if !stableTag.MatchString(latest) {
 		return nil, invalid("release tag")
 	}

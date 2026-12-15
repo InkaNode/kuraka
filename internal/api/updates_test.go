@@ -380,6 +380,26 @@ func TestHelpdeskChannelSettingsReadiness(t *testing.T) {
 	}
 }
 
+func TestUpdateStalwartNeedsWebUI(t *testing.T) {
+	h, gh, _, _, _ := updatesHarness(t)
+	gh.mu.Lock()
+	gh.tags[stalwartRepo] = "v1.3.0"
+	gh.mu.Unlock()
+	h.root.do("POST", "/updates/check", nil, 200)
+	for _, kv := range [][2]string{{webuiSetting, "v1.0.0"}, {webuiVersionSetting, "v2.2.0"}} {
+		if err := h.st.SetSetting(context.Background(), kv[0], kv[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if body := h.root.do("POST", "/updates/stalwart", nil, 409); !strings.Contains(string(body), "web interface to 2.3") {
+		t.Fatalf("old webui: %s", body)
+	}
+	if err := h.st.SetSetting(context.Background(), webuiVersionSetting, "v2.3.0"); err != nil {
+		t.Fatal(err)
+	}
+	h.root.do("POST", "/updates/stalwart", nil, 200)
+}
+
 func TestUpdateStalwart(t *testing.T) {
 	h, _, dir, _, _ := updatesHarness(t)
 	h.root.do("POST", "/updates/stalwart", nil, 409) // latest unknown
