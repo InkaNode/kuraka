@@ -229,6 +229,16 @@ func TestAddonReports(t *testing.T) {
 	if len(missing) != 3 || missing[0] != "brand-logo" || missing[1] != "nav-links" || missing[2] != "view-schema" {
 		t.Fatal(missing)
 	}
+	// A report stored by another release, or before releases were stored, is not shown.
+	for _, old := range []string{`{"at":"2026-12-03T20:15:00Z","version":"v2.2.0","missing":["view-schema"]}`,
+		`{"at":"2026-12-03T20:15:00Z","version":"v2.2.0","missing":["view-schema"],"kuraka":"0.0.1"}`} {
+		if err := h.st.SetSetting(context.Background(), "addon_report_stalwart", old); err != nil {
+			t.Fatal(err)
+		}
+		if view = object(t, h.root.do("GET", "/addons", nil, 200)); view["stalwart"].(map[string]any)["report"] != nil {
+			t.Fatalf("old report shown: %v", view["stalwart"])
+		}
+	}
 	for _, app := range []string{"stalwart", "desk"} {
 		// Exactly 40 printable characters and 20 valid missing keys are accepted.
 		valid, err := json.Marshal(map[string]any{"version": strings.Repeat("x", 40), "missing": strings.Split(strings.Repeat("a,", 19)+"a", ",")})

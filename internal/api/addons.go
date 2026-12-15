@@ -17,6 +17,7 @@ import (
 
 	"github.com/InkaNode/kuraka/internal/addons"
 	"github.com/InkaNode/kuraka/internal/store"
+	"github.com/InkaNode/kuraka/internal/version"
 	"github.com/InkaNode/kuraka/web"
 )
 
@@ -179,10 +180,13 @@ func addonColor(color string) (channels, hover, foreground string) {
 	return channels, fmt.Sprintf("hsl(%.2f %.2f%% %.2f%%)", h, saturation*100, math.Max(0, l-0.08)*100), foreground
 }
 
+// addonReport is the last failed check. Kuraka is the release that stored it:
+// a report from another release describes another addon, so it is not shown.
 type addonReport struct {
 	At      time.Time `json:"at"`
 	Version string    `json:"version"`
 	Missing []string  `json:"missing"`
+	Kuraka  string    `json:"kuraka,omitempty"`
 }
 
 func (s *Server) addonReport(w http.ResponseWriter, r *http.Request) {
@@ -227,7 +231,7 @@ func (s *Server) addonReport(w http.ResponseWriter, r *http.Request) {
 	}
 	value := ""
 	if len(*in.Missing) != 0 {
-		data, err := json.Marshal(addonReport{At: now, Version: *in.Version, Missing: *in.Missing})
+		data, err := json.Marshal(addonReport{At: now, Version: *in.Version, Missing: *in.Missing, Kuraka: version.Version})
 		if err != nil {
 			s.fail(w, err)
 			return
@@ -304,7 +308,10 @@ func (s *Server) addonsBody(ctx context.Context) (map[string]addonStatus, error)
 			if err := json.Unmarshal([]byte(raw), &report); err != nil {
 				return nil, err
 			}
-			row.Report = &report
+			if report.Kuraka == version.Version {
+				report.Kuraka = ""
+				row.Report = &report
+			}
 		}
 		out[app] = row
 	}
