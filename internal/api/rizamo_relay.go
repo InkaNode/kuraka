@@ -17,6 +17,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -72,15 +73,13 @@ func (s *Server) rizamoWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	// Only what will be forwarded is kept, so unlinked accounts leave no text.
 	payload := ""
-	if d := event.Data; event.Type == "message.received" && d.Kind == "dm" && d.AccountID != "" && d.ThreadID != "" && d.MessageID != "" {
-		_, err := s.st.GetRizamoChannelByAccount(r.Context(), d.AccountID)
-		switch {
-		case err == nil:
-			payload = string(body)
-		case !errors.Is(err, store.ErrNotFound):
-			s.fail(w, err)
-			return
-		}
+	wanted, err := s.rizamoEventWanted(r.Context(), event)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if wanted {
+		payload = string(body)
 	}
 	if err := s.st.AddRizamoEvent(r.Context(), r.Header.Get("webhook-id"), payload, s.now()); err != nil {
 		s.fail(w, err)
@@ -95,12 +94,39 @@ func (s *Server) rizamoWebhook(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// rizamoEventWanted tells an event of a linked inbox: a social inbox of the
+// account and kind, or the Instagram or Messenger inbox of a message.
+func (s *Server) rizamoEventWanted(ctx context.Context, event rizamo.Event) (bool, error) {
+	d := event.Data
+	if d.AccountID == "" || d.ThreadID == "" || d.MessageID == "" {
+		return false, nil
+	}
+	if slices.Contains(rizamoEvents, event.Type) && event.Kind() != "" {
+		row, err := s.st.GetRizamoInboxByAccountKind(ctx, d.AccountID, event.Kind())
+		if err == nil {
+			return row.Status != "disabled", nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return false, err
+		}
+	}
+	if event.Type != "message.received" || d.Kind != "dm" {
+		return false, nil
+	}
+	_, err := s.st.GetRizamoChannelByAccount(ctx, d.AccountID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // StartRizamoDelivery forwards stored Rizamo messages to their helpdesks until
 // ctx is cancelled.
 func (s *Server) StartRizamoDelivery(ctx context.Context) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		s.upgradeRizamoWebhook(ctx)
 		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -183,6 +209,18 @@ func (s *Server) forwardRizamo(ctx context.Context, e store.RizamoEvent) error {
 	var event rizamo.Event
 	if err := json.Unmarshal([]byte(e.Payload), &event); err != nil {
 		return nil // verified and parsed on arrival
+	}
+	if kind := event.Kind(); kind != "" {
+		row, err := s.st.GetRizamoInboxByAccountKind(ctx, event.Data.AccountID, kind)
+		if err == nil {
+			return s.forwardSocial(ctx, e.ID, event, row)
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+	}
+	if event.Type != "message.received" || event.Data.Kind != "dm" {
+		return nil // its social inbox is gone
 	}
 	ch, err := s.st.GetRizamoChannelByAccount(ctx, event.Data.AccountID)
 	if errors.Is(err, store.ErrNotFound) {

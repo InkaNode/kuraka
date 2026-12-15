@@ -47,6 +47,8 @@ type fakeRizamo struct {
 	redirect   string
 	network    string
 	connection string
+	threads    map[string]rizamo.ThreadDetail
+	posts      map[string]rizamo.NetworkPost
 }
 
 const rizamoSecret = "whsec_c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0IQ=="
@@ -95,13 +97,27 @@ func (f *fakeRizamo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "POST" && path == "/webhooks":
 		hook := rizamo.Webhook{ID: fmt.Sprintf("wh_%d", len(f.events)), URL: in["url"].(string)}
 		for _, e := range in["events"].([]any) {
-			f.events = append(f.events, e.(string))
+			f.events, hook.Events = append(f.events, e.(string)), append(hook.Events, e.(string))
 		}
 		f.webhooks = append(f.webhooks, hook)
 		writeJSON(w, 201, map[string]any{"endpoint": hook, "secret": rizamoSecret})
 	case r.Method == "DELETE" && strings.HasPrefix(path, "/webhooks/"):
 		f.webhooks = slices.DeleteFunc(f.webhooks, func(h rizamo.Webhook) bool { return h.ID == strings.TrimPrefix(path, "/webhooks/") })
 		writeJSON(w, 200, map[string]string{})
+	case r.Method == "GET" && strings.HasPrefix(path, "/inbox/threads/"):
+		detail, ok := f.threads[strings.TrimPrefix(path, "/inbox/threads/")]
+		if !ok {
+			fail(404, "No thread")
+			return
+		}
+		writeJSON(w, 200, detail)
+	case r.Method == "GET" && strings.HasPrefix(path, "/network-posts/"):
+		post, ok := f.posts[strings.TrimPrefix(path, "/network-posts/")]
+		if !ok {
+			fail(404, "No post")
+			return
+		}
+		writeJSON(w, 200, post)
 	case r.Method == "POST" && strings.HasPrefix(path, "/inbox/threads/"):
 		text := in["text"].(string)
 		if text == "late" {

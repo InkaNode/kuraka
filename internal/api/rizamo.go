@@ -31,6 +31,10 @@ const (
 
 const rizamoHookPath = "/hooks/rizamo"
 
+// rizamoEvents are the webhook's events. comment.received is left out: it
+// repeats message.received for comments.
+var rizamoEvents = []string{"message.received", "message.sent", "review.received", "review.updated"}
+
 var rizamoNotConfigured = &apiError{status: 409, code: "rizamo_not_configured", message: "Rizamo is not set up"}
 
 var rizamoNoMessages = &apiError{status: 422, code: "rizamo_no_messages",
@@ -180,9 +184,7 @@ func (s *Server) registerWebhook(ctx context.Context, c *rizamo.Client) error {
 	if err != nil {
 		return err
 	}
-	// message.sent is left out: it only reports replies sent from Rizamo, and
-	// Libredesk's channel has no way to show them.
-	hook, secret, err := c.CreateWebhook(ctx, target, []string{"message.received"})
+	hook, secret, err := c.CreateWebhook(ctx, target, rizamoEvents)
 	if err != nil {
 		return err
 	}
@@ -204,6 +206,34 @@ func (s *Server) registerWebhook(ctx context.Context, c *rizamo.Client) error {
 		}
 	}
 	return nil
+}
+
+// upgradeRizamoWebhook registers the webhook again when it misses events, as
+// one made before social inboxes does.
+func (s *Server) upgradeRizamoWebhook(ctx context.Context) {
+	s.rizamoMu.Lock()
+	defer s.rizamoMu.Unlock()
+	id, err := s.st.GetSetting(ctx, rizamoWebhookIDSetting)
+	if err != nil || id == "" {
+		return
+	}
+	c, err := s.rizamoClient(ctx)
+	if err != nil {
+		return
+	}
+	hooks, err := c.Webhooks(ctx)
+	if err != nil {
+		s.log.Warn("rizamo webhooks could not be read", "error", err)
+		return
+	}
+	for _, w := range hooks {
+		if w.ID == id && (w.Events == nil || !slices.ContainsFunc(rizamoEvents, func(e string) bool { return !slices.Contains(w.Events, e) })) {
+			return
+		}
+	}
+	if err := s.registerWebhook(ctx, c); err != nil {
+		s.log.Warn("rizamo webhook not upgraded", "error", err)
+	}
 }
 
 func (s *Server) registerRizamo(_ http.ResponseWriter, r *http.Request) (any, error) {

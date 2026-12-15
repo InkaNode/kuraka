@@ -13,7 +13,8 @@ import (
 // tolerance is how far webhook-timestamp may be from now, either way.
 const tolerance = 5 * time.Minute
 
-// Event is a webhook body. Data holds the fields of message.received.
+// Event is a webhook body. Data holds the fields of message.received, which
+// message.sent, review.received and review.updated share.
 type Event struct {
 	Type string `json:"type"`
 	At   string `json:"at"`
@@ -21,6 +22,7 @@ type Event struct {
 		ThreadID  string `json:"threadId"`
 		MessageID string `json:"messageId"`
 		Kind      string `json:"kind"`
+		Network   string `json:"network"`
 		AccountID string `json:"accountId"`
 		Text      string `json:"text"`
 		Author    struct {
@@ -28,6 +30,14 @@ type Event struct {
 			Handle string `json:"handle"`
 		} `json:"author"`
 	} `json:"data"`
+}
+
+// Kind is the kind of thread the event is about: review events carry none.
+func (e Event) Kind() string {
+	if strings.HasPrefix(e.Type, "review.") {
+		return "review"
+	}
+	return e.Data.Kind
 }
 
 // Verify checks a delivery signed as Standard Webhooks: webhook-signature holds

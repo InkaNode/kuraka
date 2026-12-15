@@ -2,14 +2,22 @@ package api
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/InkaNode/kuraka/internal/auth"
 	"github.com/InkaNode/kuraka/internal/libredesk"
@@ -248,5 +256,157 @@ func TestRizamoSocialInboxes(t *testing.T) {
 	ca.do("DELETE", fmt.Sprintf("%s/inboxes/%d", base, pending.ID), nil, 204)
 	if id := fs.ids[pending.ProvisionID]; id == 0 || !slices.Contains(hd.deleted, id) {
 		t.Fatalf("pending delete: %v %v", fs.ids, hd.deleted)
+	}
+}
+
+func TestRizamoSocialDelivery(t *testing.T) {
+	h, _, hd := integrations(t)
+	ctx := context.Background()
+	now := time.Now()
+	h.s.now = func() time.Time { return now }
+	rating := 4
+	rz := &fakeRizamo{
+		accounts: []rizamo.Account{
+			{ID: "acc_ig", ProfileID: "prof_a", Network: "instagram", Handle: "@ig", Name: "IG", Status: "connected", Billing: "active", Capabilities: []string{"comments"}},
+			{ID: "acc_g", ProfileID: "prof_a", Network: "google", Name: "Local Centro", Status: "connected", Billing: "active", Capabilities: []string{"reviews"}}},
+		threads: map[string]rizamo.ThreadDetail{
+			"thr_c": {Thread: rizamo.Thread{ID: "thr_c", ProfileID: "prof_a", AccountID: "acc_ig", Network: "instagram", Kind: "comment",
+				NetworkPostID: "npost_1", PostID: "post_1", Contact: &rizamo.Contact{Name: "Ana", Handle: "@ana"}},
+				Messages: []rizamo.Message{{ID: "msg_root", Direction: "in", Text: "Linda foto", First: true, At: "2026-12-01T10:00:00Z"},
+					{ID: "msg_c", Direction: "in", Text: "Hola", Author: &rizamo.Contact{Name: "Beto"}, Hidden: true},
+					{ID: "msg_out", Direction: "out", Text: "Gracias", Delivery: "sent", SentBy: &rizamo.Actor{Name: "Agente"}}}},
+			"thr_r": {Thread: rizamo.Thread{ID: "thr_r", ProfileID: "prof_a", AccountID: "acc_g", Network: "google", Kind: "review",
+				LastMessageAt: "2026-12-02T10:00:00Z", Review: &rizamo.Review{Rating: &rating, Reply: &rizamo.ReviewReply{State: "approved"}}},
+				Messages: []rizamo.Message{{ID: "msg_r", Direction: "in", Text: "Bien"}}},
+			"thr_moved": {Thread: rizamo.Thread{ID: "thr_moved", ProfileID: "prof_b", AccountID: "acc_ig", Network: "instagram", Kind: "comment"}},
+		},
+		posts: map[string]rizamo.NetworkPost{"npost_1": {ID: "npost_1", Caption: "Cap", URL: "https://instagram.test/p/1"}},
+	}
+	rzServer := httptest.NewServer(rz)
+	t.Cleanup(rzServer.Close)
+	h.s.rizamoURL = rzServer.URL + "/v1"
+
+	var calls []*http.Request
+	var bodies [][]byte
+	status := 503
+	desk := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		calls, bodies = append(calls, r), append(bodies, body)
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(desk.Close)
+
+	a := h.tenant("A")
+	da := h.domain(a, "a.test")
+	ha := int64(object(t, h.root.do("POST", "/helpdesks", map[string]any{"tenant_id": a, "name": "Support", "url": desk.URL, "api_key": "k", "api_secret": "s"}, 201))["id"].(float64))
+	base := fmt.Sprintf("/domains/%d/social/inboxes", da)
+
+	// The webhook takes every event social inboxes need, and an older one is upgraded.
+	h.root.do("PUT", "/rizamo", map[string]string{"api_key": "rz_live_good"}, 200)
+	if !slices.Equal(rz.events, rizamoEvents) || rizamoEvents[0] != "message.received" {
+		t.Fatalf("events: %v", rz.events)
+	}
+	h.s.upgradeRizamoWebhook(ctx)
+	if len(rz.events) != 4 {
+		t.Fatalf("upgraded a full webhook: %v", rz.events)
+	}
+	rz.webhooks[0].Events = []string{"message.received"}
+	h.s.upgradeRizamoWebhook(ctx)
+	if len(rz.events) != 8 || len(rz.webhooks) != 1 || len(rz.webhooks[0].Events) != 4 {
+		t.Fatalf("upgrade: %v %v", rz.events, rz.webhooks)
+	}
+
+	comments := object(t, h.root.do("POST", base, map[string]any{"account_id": "acc_ig", "kind": "comment", "helpdesk_id": ha, "name": "IG comments"}, 201))
+	reviews := object(t, h.root.do("POST", base, map[string]any{"account_id": "acc_g", "kind": "review", "helpdesk_id": ha, "name": "Reviews"}, 201))
+	secrets := map[float64]string{}
+	for _, m := range hd.social().made {
+		secrets[float64(hd.social().ids[m.ProvisionID])] = m.WebhookSecret
+	}
+
+	hook := func(id, body string) {
+		t.Helper()
+		if code := signedHook(t, h.http.URL, id, []byte(body), now, rizamoSecret); code != 204 {
+			t.Fatalf("hook %s: %d", id, code)
+		}
+	}
+	comment := `{"type":"message.received","at":"2026-12-01T10:05:00Z","data":{"threadId":"thr_c","messageId":"msg_c","kind":"comment","network":"instagram","accountId":"acc_ig","author":{"name":"Beto"},"text":"Hola"}}`
+	if code := signedHook(t, h.http.URL, "ev_c", []byte(comment), now, "whsec_d3Jvbmc="); code != 401 {
+		t.Fatalf("bad signature: %d", code)
+	}
+	hook("ev_c", comment)
+	hook("ev_c", comment)
+	hook("ev_r", `{"type":"review.updated","data":{"threadId":"thr_r","messageId":"msg_r","network":"google","accountId":"acc_g","rating":4,"text":"Bien","changed":["rating"]}}`)
+	hook("ev_moved", strings.ReplaceAll(comment, "thr_c", "thr_moved"))
+	hook("ev_dm", strings.Replace(comment, `"kind":"comment"`, `"kind":"dm"`, 1))
+	hook("ev_other", strings.Replace(comment, "acc_ig", "acc_g", 1))
+	var due []string
+	list, _ := h.st.DueRizamoEvents(ctx, now, 100)
+	for _, e := range list {
+		due = append(due, e.ID)
+	}
+	if !slices.Equal(due, []string{"ev_c", "ev_r", "ev_moved"}) {
+		t.Fatalf("kept: %v", due)
+	}
+
+	// A refusal is retried; the thread of another profile goes nowhere.
+	h.s.deliverRizamo(ctx)
+	if len(calls) != 2 {
+		t.Fatalf("first round: %d", len(calls))
+	}
+	status, now = 200, now.Add(time.Minute)
+	h.s.deliverRizamo(ctx)
+	h.s.deliverRizamo(ctx)
+	if len(calls) != 4 {
+		t.Fatalf("calls: %d", len(calls))
+	}
+	byInbox := map[string][]byte{}
+	for i, r := range calls[2:] {
+		inbox := strings.TrimPrefix(r.URL.Path, "/webhooks/social/")
+		byInbox[inbox] = bodies[i+2]
+		key := secrets[map[string]float64{fmt.Sprint(comments["inbox_id"]): comments["inbox_id"].(float64), fmt.Sprint(reviews["inbox_id"]): reviews["inbox_id"].(float64)}[inbox]]
+		mac := hmac.New(sha256.New, []byte(key))
+		mac.Write([]byte(r.Header.Get("X-Kuraka-Timestamp") + "." + r.Header.Get("X-Kuraka-Delivery") + "."))
+		mac.Write(bodies[i+2])
+		if key == "" || r.Header.Get("X-Kuraka-Signature") != "v1="+hex.EncodeToString(mac.Sum(nil)) || r.Header.Get("X-Kuraka-Timestamp") != strconv.FormatInt(now.Unix(), 10) {
+			t.Fatalf("signature of %s: %v", r.URL.Path, r.Header)
+		}
+	}
+	var env struct {
+		Kind   string `json:"kind"`
+		Thread struct {
+			RootMessageID string            `json:"root_message_id"`
+			PostID        *string           `json:"post_id"`
+			Post          map[string]string `json:"post"`
+			Review        map[string]any    `json:"review"`
+			Contact       map[string]string `json:"contact"`
+			Deleted       bool              `json:"deleted"`
+		} `json:"thread"`
+		Messages []struct {
+			ID     string            `json:"id"`
+			Author map[string]string `json:"author"`
+			Hidden bool              `json:"hidden"`
+			Status string            `json:"status"`
+			Liked  *bool             `json:"liked"`
+		} `json:"messages"`
+	}
+	_ = json.Unmarshal(byInbox[fmt.Sprint(comments["inbox_id"])], &env)
+	if env.Kind != "comment" || env.Thread.RootMessageID != "msg_root" || *env.Thread.PostID != "post_1" || env.Thread.Post["caption"] != "Cap" ||
+		env.Thread.Contact["handle"] != "@ana" || env.Thread.Review != nil || len(env.Messages) != 3 || env.Messages[0].Author["name"] != "Ana" ||
+		env.Messages[1].Author["name"] != "Beto" || !env.Messages[1].Hidden || env.Messages[2].Author["name"] != "Agente" || env.Messages[0].Status != "sent" {
+		t.Fatalf("comment envelope: %s", byInbox[fmt.Sprint(comments["inbox_id"])])
+	}
+	env.Thread.Post, env.Thread.Review = nil, nil
+	_ = json.Unmarshal(byInbox[fmt.Sprint(reviews["inbox_id"])], &env)
+	if env.Kind != "review" || env.Thread.Review["rating"] != float64(4) || env.Thread.Review["state"] != "approved" ||
+		env.Thread.Review["location"] != "Local Centro" || env.Thread.PostID != nil || env.Thread.Post != nil || env.Thread.RootMessageID != "msg_r" {
+		t.Fatalf("review envelope: %s", byInbox[fmt.Sprint(reviews["inbox_id"])])
+	}
+
+	// A thread Rizamo no longer has is sent as deleted.
+	delete(rz.threads, "thr_c")
+	hook("ev_gone", strings.Replace(comment, "msg_c", "msg_root", 1))
+	h.s.deliverRizamo(ctx)
+	if len(calls) != 5 || !strings.Contains(string(bodies[4]), `"deleted":true`) {
+		t.Fatalf("deleted thread: %d %s", len(calls), bodies[len(bodies)-1])
 	}
 }

@@ -228,8 +228,9 @@ type DeleteMessageResult struct {
 }
 
 type Webhook struct {
-	ID  string `json:"id"`
-	URL string `json:"url"`
+	ID     string   `json:"id"`
+	URL    string   `json:"url"`
+	Events []string `json:"events"` // nil: every event
 }
 
 func (c *Client) Profiles(ctx context.Context) ([]Profile, error) {
