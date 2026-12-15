@@ -54,6 +54,7 @@ type HelpdeskAPI interface {
 	UpdateWhatsApp(context.Context, int64, libredesk.WhatsApp, string) error
 	MarkWhatsAppQR(context.Context, int64) error
 	CreateMetaInbox(context.Context, libredesk.MetaInbox) (int64, error)
+	CreateSocialInbox(context.Context, libredesk.SocialInbox) (int64, error)
 }
 
 var _ DNSAPI = (*cloudflare.Client)(nil)

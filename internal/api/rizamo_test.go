@@ -38,14 +38,15 @@ func (f *fakeHelpdesk) CreateMetaInbox(_ context.Context, in libredesk.MetaInbox
 }
 
 type fakeRizamo struct {
-	mu       sync.Mutex
-	accounts []rizamo.Account
-	profiles []rizamo.Profile
-	webhooks []rizamo.Webhook
-	events   []string
-	replies  []string // "thread: text"
-	redirect string
-	network  string
+	mu         sync.Mutex
+	accounts   []rizamo.Account
+	profiles   []rizamo.Profile
+	webhooks   []rizamo.Webhook
+	events     []string
+	replies    []string // "thread: text"
+	redirect   string
+	network    string
+	connection string
 }
 
 const rizamoSecret = "whsec_c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0IQ=="
@@ -87,7 +88,7 @@ func (f *fakeRizamo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		fail(404, "No account")
 	case r.Method == "GET" && strings.HasPrefix(path, "/connect/"):
-		f.network, f.redirect = strings.TrimPrefix(path, "/connect/"), r.URL.Query().Get("redirectUrl")
+		f.network, f.redirect, f.connection = strings.TrimPrefix(path, "/connect/"), r.URL.Query().Get("redirectUrl"), r.URL.Query().Get("connectionId")
 		writeJSON(w, 200, map[string]string{"url": "https://app.rizamo.test/link/" + r.URL.Query().Get("profileId"), "expiresAt": "2026-12-01T00:00:00Z"})
 	case r.Method == "GET" && path == "/webhooks":
 		writeJSON(w, 200, map[string]any{"items": f.webhooks})
@@ -198,7 +199,7 @@ func TestRizamoSocial(t *testing.T) {
 	if list := array(t, ca.do("GET", base+"/accounts", nil, 200)); len(list) != 0 {
 		t.Fatalf("no profile: %v", list)
 	}
-	ca.do("POST", base+"/connect", map[string]string{"network": "tiktok"}, 422)
+	ca.do("POST", base+"/connect", map[string]string{"network": "x"}, 422)
 	got := object(t, ca.do("POST", base+"/connect", map[string]string{"network": "instagram"}, 200))
 	ca.do("POST", base+"/connect", map[string]string{"network": "facebook"}, 200)
 	if got["url"] != "https://app.rizamo.test/link/prof_1" || len(rz.profiles) != 2 || !strings.HasPrefix(rz.profiles[1].Name, "A (") ||

@@ -4,6 +4,7 @@ package api
 // integration (API key and webhook) and each domain's linked accounts.
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -48,6 +49,9 @@ func (s *Server) rizamoRoutes(route func(string, string, bool, bool, endpoint)) 
 	route("POST /api/v1/domains/{id}/social/connect", "social.connect", false, false, s.connectSocial)
 	route("POST /api/v1/domains/{id}/social", "social.link", false, false, s.linkSocial)
 	route("DELETE /api/v1/domains/{id}/social/{channel}", "social.unlink", false, false, s.unlinkSocial)
+	route("GET /api/v1/domains/{id}/social/inboxes", "social.inbox.list", false, false, s.socialInboxes)
+	route("POST /api/v1/domains/{id}/social/inboxes", "social.inbox.create", false, false, s.createSocialInbox)
+	route("DELETE /api/v1/domains/{id}/social/inboxes/{inbox}", "social.inbox.delete", false, false, s.deleteSocialInbox)
 }
 
 // rizamoFailure passes on Rizamo's own explanation, which it writes for people.
@@ -365,41 +369,61 @@ func (s *Server) tenantProfile(ctx context.Context, c *rizamo.Client, tenantID i
 }
 
 // connectSocial returns the link where a person connects accounts to the
-// tenant's profile. Both networks use Facebook Login: Rizamo cannot message
-// through Instagram's own login, and Facebook Login brings each Page together
-// with the Instagram account linked to it.
+// tenant's profile, or, with account_id, logs in again for that account's login.
+// Instagram goes through Facebook Login, which brings each Page together with
+// the Instagram account linked to it.
 func (s *Server) connectSocial(_ http.ResponseWriter, r *http.Request) (any, error) {
 	d, err := s.authorizedDomain(r)
 	if err != nil {
 		return nil, err
 	}
 	var in struct {
-		Network string `json:"network"`
+		Network   string `json:"network"`
+		AccountID string `json:"account_id"`
 	}
 	if err := decode(r, &in); err != nil {
 		return nil, err
 	}
-	if !socialNetwork(in.Network) {
+	if in.AccountID != "" && !rizamoAccountID.MatchString(in.AccountID) {
+		return nil, invalid("account_id")
+	}
+	if in.AccountID == "" && !slices.Contains(connectNetworks, in.Network) {
 		return nil, invalid("network")
 	}
-	state(r).detail = in.Network
+	state(r).detail = cmp.Or(in.AccountID, in.Network)
 	c, err := s.rizamoClient(r.Context())
-	if err != nil {
-		return nil, err
-	}
-	profile, err := s.tenantProfile(r.Context(), c, d.TenantID, false)
 	if err != nil {
 		return nil, err
 	}
 	// The marker tells the panel to reopen its connect dialog.
 	back := s.cfg.PublicURL + "/#/domains/" + strconv.FormatInt(d.ID, 10) + "?social=return"
-	link, err := c.ConnectLink(r.Context(), "facebook", profile, back)
+	var link rizamo.ConnectLink
+	if in.AccountID != "" {
+		account, err := s.visibleAccount(r, c, d, in.AccountID)
+		if err != nil {
+			return nil, err
+		}
+		if account.ConnectionID == "" {
+			return nil, invalid("account_id")
+		}
+		link, err = c.ReconnectLink(r.Context(), loginNetwork(cmp.Or(account.Login, account.Network)), account.ConnectionID, back)
+		if err != nil {
+			return nil, rizamoFailure("Rizamo connect link failed", err)
+		}
+		return map[string]any{"url": link.URL, "expires_at": link.ExpiresAt}, nil
+	}
+	profile, err := s.tenantProfile(r.Context(), c, d.TenantID, false)
+	if err != nil {
+		return nil, err
+	}
+	login := loginNetwork(in.Network)
+	link, err = c.ConnectLink(r.Context(), login, profile, back)
 	if ae, ok := errors.AsType[*rizamo.APIError](err); ok && ae.Status == http.StatusNotFound {
 		// The stored profile is gone (deleted, or the key is another team's).
 		if profile, err = s.tenantProfile(r.Context(), c, d.TenantID, true); err != nil {
 			return nil, err
 		}
-		link, err = c.ConnectLink(r.Context(), "facebook", profile, back)
+		link, err = c.ConnectLink(r.Context(), login, profile, back)
 	}
 	if err != nil {
 		return nil, rizamoFailure("Rizamo connect link failed", err)

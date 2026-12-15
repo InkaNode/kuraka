@@ -366,3 +366,11 @@ func (s *Store) DisableRizamoInbox(ctx context.Context, id int64) error {
 func (s *Store) DeleteRizamoInbox(ctx context.Context, id int64) error {
 	return s.execOne(ctx, "delete rizamo inbox", `DELETE FROM rizamo_inboxes WHERE id = ?`, id)
 }
+
+// PruneRizamoAccount forgets an account that has no inbox left, so another
+// domain can take it.
+func (s *Store) PruneRizamoAccount(ctx context.Context, accountID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM rizamo_accounts WHERE account_id = ?
+		AND NOT EXISTS (SELECT 1 FROM rizamo_inboxes WHERE account_id = ?)`, accountID, accountID)
+	return storeError("prune rizamo account", err)
+}
