@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CroaBeast <66433837+CroaBeast@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 00:47:25 -0500
+Subject: [PATCH] fix(statuses): status icon takes the text colour on the
+ status button
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Kuraka-Severity: normal
+Kuraka-Missing-En: The status icon on the conversation's status button has low contrast against its colour.
+Kuraka-Missing-Es: El icono de estado en el botón de estado de la conversación casi no se ve sobre su color.
+Kuraka-Adds-En: The status icon on the status button uses the button's text colour, so it stays readable.
+Kuraka-Adds-Es: El icono de estado en el botón de estado usa el color del texto del botón y se lee bien.
+---
+ .../apps/main/src/features/conversation/Conversation.vue    | 2 +-
+ frontend/shared-ui/components/StatusIcon.vue                | 6 ++++--
+ 2 files changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/frontend/apps/main/src/features/conversation/Conversation.vue b/frontend/apps/main/src/features/conversation/Conversation.vue
+index 222d4fda..259b5e81 100644
+--- a/frontend/apps/main/src/features/conversation/Conversation.vue
++++ b/frontend/apps/main/src/features/conversation/Conversation.vue
+@@ -48,7 +48,7 @@
+               <span
+                 class="rounded-md bg-primary px-2.5 py-1 text-xs lg:text-sm font-medium text-primary-foreground"
+               >
+-                <StatusIcon :icon="conversationStore.getStatusIcon(conversationStore.current?.status)" />
++                <StatusIcon :icon="conversationStore.getStatusIcon(conversationStore.current?.status)" filled />
+                 {{ conversationStore.getStatusLabel(conversationStore.current?.status) }}
+               </span>
+             </div>
+diff --git a/frontend/shared-ui/components/StatusIcon.vue b/frontend/shared-ui/components/StatusIcon.vue
+index 260bd74d..4813d102 100644
+--- a/frontend/shared-ui/components/StatusIcon.vue
++++ b/frontend/shared-ui/components/StatusIcon.vue
+@@ -10,7 +10,7 @@
+     :is="builtin.component"
+     v-else-if="builtin"
+     class="inline-block !h-[1.1em] !w-[1.1em] shrink-0 align-[-0.15em]"
+-    :class="[builtin.color, gap]"
++    :class="[filled ? '' : builtin.color, gap]"
+     :stroke-width="2.25"
+     aria-hidden="true"
+   />
+@@ -72,7 +72,9 @@ import { computed } from 'vue'
+ const props = defineProps({
+   icon: { type: String, default: '' },
+   // Icon shown without a label next to it (no trailing gap).
+-  alone: { type: Boolean, default: false }
++  alone: { type: Boolean, default: false },
++  // On a filled background: takes the text colour, since its own may not contrast.
++  filled: { type: Boolean, default: false }
+ })
+ 
+ // Icons follow the text size: !h/!w beat parents such as Button that force svgs to size-4.
