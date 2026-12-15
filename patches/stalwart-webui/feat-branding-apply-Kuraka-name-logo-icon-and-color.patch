@@ -56,10 +56,10 @@ index 544d94b..36bf0e7 100644
 +  };
  }
 diff --git a/src/index.css b/src/index.css
-index 28bad54..a634fcf 100644
+index a3561fe..5f85243 100644
 --- a/src/index.css
 +++ b/src/index.css
-@@ -160,6 +160,32 @@
+@@ -162,6 +162,32 @@
    --chart-5: #9e9ea4;
  }
  
