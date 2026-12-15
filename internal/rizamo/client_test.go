@@ -105,6 +105,15 @@ func TestClientReads(t *testing.T) {
 				}},
 				"nextCursor": "",
 			})
+		case "/accounts/acc_1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "acc_1", "network": "instagram", "login": "facebook",
+				"connectionId": "conn_1", "reconnectBy": nil, "messagesOff": true, "capabilities": []string{"comments"}})
+		case "/connect/facebook":
+			q := r.URL.Query()
+			if q.Get("connectionId") != "conn_1" || q.Get("redirectUrl") != "https://k.test/back" || q.Has("profileId") {
+				t.Fatalf("unexpected query: %s", r.URL.RawQuery)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"url": "https://app.rizamo.test/r", "expiresAt": "2026-12-01T00:00:00Z", "profile": nil})
 		default:
 			t.Fatalf("unexpected path: %s", r.URL.Path)
 		}
@@ -112,6 +121,14 @@ func TestClientReads(t *testing.T) {
 	defer srv.Close()
 
 	c := New(srv.URL, "rz_live_test")
+
+	acc, err := c.Account(ctx, "acc_1")
+	if err != nil || acc.Login != "facebook" || acc.ConnectionID != "conn_1" || acc.ReconnectBy != "" || !acc.MessagesOff {
+		t.Fatalf("account: %+v %v", acc, err)
+	}
+	if link, err := c.ReconnectLink(ctx, acc.Login, acc.ConnectionID, "https://k.test/back"); err != nil || link.URL != "https://app.rizamo.test/r" {
+		t.Fatalf("reconnect: %+v %v", link, err)
+	}
 
 	threads, next, err := c.ListThreads(ctx, ThreadListOptions{ProfileID: "prof_1", Kind: "review", Limit: 50, Cursor: "c1"})
 	if err != nil {

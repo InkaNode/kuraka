@@ -56,6 +56,12 @@ type Account struct {
 	Status       string   `json:"status"`
 	Billing      string   `json:"billing"`
 	Capabilities []string `json:"capabilities"`
+	// Login is the network the account logged in through, and ConnectionID that
+	// login: one reconnect renews every account it brought.
+	Login        string `json:"login"`
+	ConnectionID string `json:"connectionId"`
+	ReconnectBy  string `json:"reconnectBy"` // RFC 3339, "" when access does not run out
+	MessagesOff  bool   `json:"messagesOff"` // Instagram's "Allow access to messages" is off
 }
 
 type ConnectLink struct {
@@ -265,6 +271,18 @@ func (c *Client) Account(ctx context.Context, id string) (Account, error) {
 // ConnectLink returns a link that connects network accounts to the profile.
 func (c *Client) ConnectLink(ctx context.Context, network, profileID, redirectURL string) (ConnectLink, error) {
 	q := url.Values{"profileId": {profileID}, "redirectUrl": {redirectURL}}
+	var out ConnectLink
+	err := c.do(ctx, http.MethodGet, "/connect/"+url.PathEscape(network)+"?"+q.Encode(), nil, &out)
+	if err == nil && out.URL == "" {
+		err = fmt.Errorf("rizamo: connect returned no url")
+	}
+	return out, err
+}
+
+// ReconnectLink returns a link where a person logs in again for a login
+// (Account.ConnectionID), renewing its accounts in their profiles.
+func (c *Client) ReconnectLink(ctx context.Context, network, connectionID, redirectURL string) (ConnectLink, error) {
+	q := url.Values{"connectionId": {connectionID}, "redirectUrl": {redirectURL}}
 	var out ConnectLink
 	err := c.do(ctx, http.MethodGet, "/connect/"+url.PathEscape(network)+"?"+q.Encode(), nil, &out)
 	if err == nil && out.URL == "" {
