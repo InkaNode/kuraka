@@ -138,6 +138,10 @@ func TestRizamoSocialInboxes(t *testing.T) {
 	}
 	ca.do("POST", base+"/connect", map[string]string{"network": "x"}, 422)
 	ca.do("POST", base+"/connect", map[string]string{"network": "pinterest"}, 422)
+	ca.do("POST", base+"/connect", map[string]string{"network": "tiktok", "target": "inboxes"}, 200)
+	if rz.redirect != fmt.Sprintf("http://kuraka.test/#/domains/%d?social=inboxes", da) {
+		t.Fatalf("inboxes return: %q", rz.redirect)
+	}
 
 	rz.accounts = []rizamo.Account{
 		{ID: "acc_ig", ProfileID: "prof_1", Network: "instagram", Handle: "@ig", Name: "IG", Status: "connected", Billing: "active",

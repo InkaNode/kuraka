@@ -412,6 +412,9 @@ func (s *Server) connectSocial(_ http.ResponseWriter, r *http.Request) (any, err
 	var in struct {
 		Network   string `json:"network"`
 		AccountID string `json:"account_id"`
+		// "inboxes" when the social inboxes section asks, so the panel knows
+		// which section to open on return.
+		Target string `json:"target"`
 	}
 	if err := decode(r, &in); err != nil {
 		return nil, err
@@ -428,7 +431,11 @@ func (s *Server) connectSocial(_ http.ResponseWriter, r *http.Request) (any, err
 		return nil, err
 	}
 	// The marker tells the panel to reopen its connect dialog.
-	back := s.cfg.PublicURL + "/#/domains/" + strconv.FormatInt(d.ID, 10) + "?social=return"
+	marker := "return"
+	if in.Target == "inboxes" {
+		marker = "inboxes"
+	}
+	back := s.cfg.PublicURL + "/#/domains/" + strconv.FormatInt(d.ID, 10) + "?social=" + marker
 	var link rizamo.ConnectLink
 	if in.AccountID != "" {
 		account, err := s.visibleAccount(r, c, d, in.AccountID)
