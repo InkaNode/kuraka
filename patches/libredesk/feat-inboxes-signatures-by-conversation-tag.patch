@@ -1,0 +1,1454 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CroaBeast <66433837+CroaBeast@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 13:14:36 -0500
+Subject: [PATCH] feat(inboxes): signatures by conversation tag
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Kuraka-Severity: normal
+Kuraka-Missing-En: Inboxes cannot use a different signature for conversations with a given tag, live chat inboxes have no signature, and email signatures cannot use an image by URL.
+Kuraka-Missing-Es: Las bandejas no pueden usar otra firma para las conversaciones con cierta etiqueta, el chat en vivo no tiene firma y la firma de correo no acepta una imagen por URL.
+Kuraka-Adds-En: Inboxes can set signatures by tag that replace the normal one, live chat inboxes get a signature, and email signatures take an image by URL, at most 200 px wide.
+Kuraka-Adds-Es: Cada bandeja puede tener firmas por etiqueta que reemplazan a la normal, el chat en vivo tiene firma y la firma de correo acepta una imagen por URL, de 200 px de ancho como máximo.
+---
+ cmd/conversation.go                           |  22 ++++
+ cmd/handlers.go                               |   2 +
+ cmd/inboxes.go                                |  84 +++++++++++--
+ frontend/apps/main/src/api/index.js           |   3 +
+ .../src/components/editor/ArticleEditor.vue   |   7 ++
+ .../editor/EditorImageUrlDialog.vue           |  71 +++++++++++
+ .../src/components/editor/EditorToolbar.vue   |  14 ++-
+ .../main/src/components/editor/imageUrl.js    |   9 ++
+ .../src/components/editor/imageUrl.test.js    |  11 ++
+ .../features/conversation/ReplyBoxContent.vue |  19 ++-
+ .../conversation/useReplySignature.js         |  29 +++++
+ .../conversation/useReplySignature.test.js    |  73 +++++++++++
+ frontend/apps/main/src/stores/conversation.js |   5 +
+ .../src/views/admin/inbox/EditInbox.test.js   |  77 ++++++++++++
+ .../main/src/views/admin/inbox/EditInbox.vue  | 110 +++++++++++++++-
+ i18n/en-US.json                               |  12 ++
+ i18n/es-ES.json                               |  12 ++
+ internal/conversation/message.go              |  33 +++--
+ internal/conversation/signature.go            |  78 +++++++++++-
+ internal/conversation/signature_test.go       | 117 +++++++++++++++++-
+ internal/inbox/inbox.go                       |   4 +-
+ internal/inbox/models/models.go               |  80 +++++++++---
+ internal/inbox/queries.sql                    |  14 +--
+ internal/kuraka/migrate.go                    |   3 +-
+ schema.sql                                    |   2 +
+ 25 files changed, 833 insertions(+), 58 deletions(-)
+ create mode 100644 frontend/apps/main/src/components/editor/EditorImageUrlDialog.vue
+ create mode 100644 frontend/apps/main/src/components/editor/imageUrl.js
+ create mode 100644 frontend/apps/main/src/components/editor/imageUrl.test.js
+ create mode 100644 frontend/apps/main/src/features/conversation/useReplySignature.js
+ create mode 100644 frontend/apps/main/src/features/conversation/useReplySignature.test.js
+
+diff --git a/cmd/conversation.go b/cmd/conversation.go
+index 93575a7d..f7ca0a1f 100644
+--- a/cmd/conversation.go
++++ b/cmd/conversation.go
+@@ -544,6 +544,28 @@ func handleGetConversationParticipants(r *fastglue.Request) error {
+ 	return r.SendEnvelope(p)
+ }
+ 
++// handleGetConversationSignature returns the signature the next agent reply gets, resolved with the conversation's tags.
++// Kuraka: the composer preview shows what the backend will send.
++func handleGetConversationSignature(r *fastglue.Request) error {
++	var (
++		app   = r.Context.(*App)
++		uuid  = r.RequestCtx.UserValue("uuid").(string)
++		auser = r.RequestCtx.UserValue("user").(amodels.User)
++	)
++	user, err := app.user.GetAgentCachedOrLoad(auser.ID)
++	if err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++	if _, err = enforceConversationAccess(app, uuid, user); err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++	signature, err := app.conversation.ReplySignature(uuid)
++	if err != nil {
++		return sendErrorEnvelope(r, envelope.NewError(envelope.GeneralError, app.i18n.T("globals.messages.somethingWentWrong"), nil))
++	}
++	return r.SendEnvelope(map[string]string{"signature": signature})
++}
++
+ // handleUpdateUserAssignee updates the user assigned to a conversation.
+ func handleUpdateUserAssignee(r *fastglue.Request) error {
+ 	var (
+diff --git a/cmd/handlers.go b/cmd/handlers.go
+index 6d2ef951..758c8077 100644
+--- a/cmd/handlers.go
++++ b/cmd/handlers.go
+@@ -73,6 +73,8 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
+ 	g.PUT("/api/v1/conversations/{uuid}/last-seen", perm(handleUpdateConversationAssigneeLastSeen, "conversations:read"))
+ 	g.PUT("/api/v1/conversations/{uuid}/mark-unread", perm(handleMarkConversationAsUnread, "conversations:read"))
+ 	g.POST("/api/v1/conversations/{uuid}/tags", perm(handleUpdateConversationtags, "conversations:update_tags"))
++	// Kuraka: the signature the next agent reply gets, for the composer preview.
++	g.GET("/api/v1/conversations/{uuid}/signature", perm(handleGetConversationSignature, "messages:write"))
+ 	g.GET("/api/v1/conversations/{uuid}/page-visits", perm(handleGetContactPageVisits, "conversations:read"))
+ 	g.GET("/api/v1/conversations/{cuuid}/messages/{uuid}", perm(handleGetMessage, "messages:read"))
+ 	g.GET("/api/v1/conversations/{uuid}/messages", perm(handleGetMessages, "messages:read"))
+diff --git a/cmd/inboxes.go b/cmd/inboxes.go
+index f3313fe2..3ac6a64e 100644
+--- a/cmd/inboxes.go
++++ b/cmd/inboxes.go
+@@ -7,6 +7,7 @@ import (
+ 	"net/url"
+ 	"regexp"
+ 	"runtime/debug"
++	"slices"
+ 	"strconv"
+ 	"strings"
+ 	"time"
+@@ -561,29 +562,96 @@ func whatsAppCSATTemplate(app *App, inboxID int) (wtmodels.Template, bool) {
+ 	}, true
+ }
+ 
++// Kuraka: signature images are uploaded logos (/uploads/<uuid>) or https URLs, never data: or javascript:.
++var inboxSignatureImageSrc = regexp.MustCompile(`(?i)<img\s[^>]*?\bsrc="([^"]*)"`)
++
++const maxTagSignatures = 20
++
+ func validateInboxSignature(app *App, inb *imodels.Inbox) error {
+-	if inb.Signature == nil {
+-		return nil
++	if inb.Signature != nil {
++		signature, err := sanitizeInboxSignature(app, inb.Channel, *inb.Signature)
++		if err != nil {
++			return err
++		}
++		inb.Signature = &signature
+ 	}
++	return validateTagSignatures(app, inb)
++}
+ 
+-	signature := strings.TrimSpace(*inb.Signature)
+-	switch inb.Channel {
++// sanitizeInboxSignature applies the length limit and sanitizing of the channel to a signature.
++func sanitizeInboxSignature(app *App, channel, raw string) (string, error) {
++	signature := strings.TrimSpace(raw)
++	switch channel {
+ 	case inbox.ChannelEmail:
+ 		if len(signature) > 16384 {
+-			return envelope.NewError(envelope.InputError, app.i18n.T("inbox.signatureEmailTooLong"), nil)
++			return "", envelope.NewError(envelope.InputError, app.i18n.T("inbox.signatureEmailTooLong"), nil)
+ 		}
+ 		signature = strings.TrimSpace(inboxSignatureHTML.Sanitize(signature))
++		for _, m := range inboxSignatureImageSrc.FindAllStringSubmatch(signature, -1) {
++			src := strings.ToLower(m[1])
++			if !strings.HasPrefix(src, "https://") && !strings.HasPrefix(src, "/uploads/") {
++				return "", envelope.NewError(envelope.InputError, app.i18n.T("inbox.signatureImageInvalid"), nil)
++			}
++		}
+ 		if stringutil.HTML2Text(signature) == "" && !inboxSignatureImage.MatchString(signature) {
+ 			signature = ""
+ 		}
+-	case inbox.ChannelWhatsApp, inbox.ChannelMessenger, inbox.ChannelInstagram:
++	case inbox.ChannelWhatsApp, inbox.ChannelMessenger, inbox.ChannelInstagram, inbox.ChannelLiveChat:
+ 		if utf8.RuneCountInString(signature) > 500 {
+-			return envelope.NewError(envelope.InputError, app.i18n.T("inbox.signatureTextTooLong"), nil)
++			return "", envelope.NewError(envelope.InputError, app.i18n.T("inbox.signatureTextTooLong"), nil)
+ 		}
+ 	default:
+ 		signature = ""
+ 	}
+-	inb.Signature = &signature
++	return signature, nil
++}
++
++// validateTagSignatures checks the signatures by tag. Entries of tags that no longer exist are dropped.
++// Kuraka: a nil list means the request did not send it, so the stored one is kept.
++func validateTagSignatures(app *App, inb *imodels.Inbox) error {
++	if inb.TagSignatures == nil {
++		return nil
++	}
++	if len(inb.TagSignatures) > maxTagSignatures {
++		return envelope.NewError(envelope.InputError, app.i18n.Ts("inbox.tagSignaturesTooMany", "max", strconv.Itoa(maxTagSignatures)), nil)
++	}
++
++	ids := make([]int, 0, len(inb.TagSignatures))
++	for _, entry := range inb.TagSignatures {
++		if entry.TagID <= 0 {
++			return envelope.NewError(envelope.InputError, app.i18n.T("inbox.tagSignatureTagRequired"), nil)
++		}
++		if slices.Contains(ids, entry.TagID) {
++			return envelope.NewError(envelope.InputError, app.i18n.T("inbox.tagSignatureDuplicate"), nil)
++		}
++		ids = append(ids, entry.TagID)
++	}
++	existing := map[int]bool{}
++	if len(ids) > 0 {
++		tags, err := app.tag.GetByIDs(ids)
++		if err != nil {
++			return err
++		}
++		for _, tag := range tags {
++			existing[tag.ID] = true
++		}
++	}
++
++	kept := make(imodels.TagSignatures, 0, len(inb.TagSignatures))
++	for _, entry := range inb.TagSignatures {
++		if !existing[entry.TagID] {
++			continue
++		}
++		signature, err := sanitizeInboxSignature(app, inb.Channel, entry.Signature)
++		if err != nil {
++			return err
++		}
++		if signature == "" {
++			return envelope.NewError(envelope.InputError, app.i18n.T("inbox.tagSignatureEmpty"), nil)
++		}
++		kept = append(kept, imodels.TagSignature{TagID: entry.TagID, Signature: signature})
++	}
++	inb.TagSignatures = kept
+ 	return nil
+ }
+ 
+diff --git a/frontend/apps/main/src/api/index.js b/frontend/apps/main/src/api/index.js
+index e8379528..a0cb6c89 100644
+--- a/frontend/apps/main/src/api/index.js
++++ b/frontend/apps/main/src/api/index.js
+@@ -299,6 +299,8 @@ const upsertTags = (uuid, data) => http.post(`/api/v1/conversations/${uuid}/tags
+     'Content-Type': 'application/json'
+   }
+ })
++// Kuraka: the signature the next agent reply gets, resolved by the conversation's tags.
++const getConversationSignature = (uuid) => http.get(`/api/v1/conversations/${uuid}/signature`)
+ const updateAssignee = (uuid, assignee_type, data) =>
+   http.put(`/api/v1/conversations/${uuid}/assignee/${assignee_type}`, data, {
+     headers: {
+@@ -749,6 +751,7 @@ export default {
+   updateConversationStatus,
+   updateConversationPriority,
+   upsertTags,
++  getConversationSignature,
+   updateConversationCustomAttribute,
+   updateContactCustomAttribute,
+   uploadMedia,
+diff --git a/frontend/apps/main/src/components/editor/ArticleEditor.vue b/frontend/apps/main/src/components/editor/ArticleEditor.vue
+index 2859e1c2..88405729 100644
+--- a/frontend/apps/main/src/components/editor/ArticleEditor.vue
++++ b/frontend/apps/main/src/components/editor/ArticleEditor.vue
+@@ -13,6 +13,8 @@
+           :editor="editor"
+           show-article-tools
+           :enable-inline-images="enableInlineImages"
++          :enable-image-url="enableImageUrl"
++          @open-image-url="imageUrlDialog?.open()"
+           @open-link="linkDialog?.open()"
+           @open-youtube="youtubeDialog?.open()"
+           @open-image="imageInput?.click()"
+@@ -37,6 +39,7 @@
+ 
+     <EditorLinkDialog ref="linkDialog" :editor="editor" allow-button />
+     <EditorYoutubeDialog ref="youtubeDialog" :editor="editor" />
++    <EditorImageUrlDialog v-if="enableImageUrl" ref="imageUrlDialog" :editor="editor" />
+   </div>
+ </template>
+ 
+@@ -46,6 +49,7 @@ import { EditorContent } from '@tiptap/vue-3'
+ import EditorToolbar from './EditorToolbar.vue'
+ import EditorLinkDialog from './EditorLinkDialog.vue'
+ import EditorYoutubeDialog from './EditorYoutubeDialog.vue'
++import EditorImageUrlDialog from './EditorImageUrlDialog.vue'
+ import { buildArticleExtensions } from './editorExtensions'
+ import { useTextEditor } from './useTextEditor'
+ import { useI18n } from 'vue-i18n'
+@@ -61,6 +65,8 @@ const props = defineProps({
+   autoFocus: { type: Boolean, default: true },
+   disabled: { type: Boolean, default: false },
+   enableInlineImages: { type: Boolean, default: false },
++  // Kuraka: lets the signature editor insert an image by https URL.
++  enableImageUrl: { type: Boolean, default: false },
+   linkedModel: { type: String, default: 'messages' },
+   toolbarTarget: { type: null, default: null },
+   accentColor: { type: String, default: '' },
+@@ -71,6 +77,7 @@ const emit = defineEmits(['send', 'filesDropped'])
+ 
+ const linkDialog = ref(null)
+ const youtubeDialog = ref(null)
++const imageUrlDialog = ref(null)
+ const imageInput = ref(null)
+ 
+ const { editor, insertImages, focus } = useTextEditor({
+diff --git a/frontend/apps/main/src/components/editor/EditorImageUrlDialog.vue b/frontend/apps/main/src/components/editor/EditorImageUrlDialog.vue
+new file mode 100644
+index 00000000..6d9f6eb0
+--- /dev/null
++++ b/frontend/apps/main/src/components/editor/EditorImageUrlDialog.vue
+@@ -0,0 +1,71 @@
++<template>
++  <Dialog v-model:open="isOpen">
++    <DialogContent class="sm:max-w-[425px]">
++      <DialogHeader>
++        <DialogTitle>{{ $t('editor.addImageUrl') }}</DialogTitle>
++        <DialogDescription></DialogDescription>
++      </DialogHeader>
++      <form @submit.stop.prevent="setImage">
++        <div class="grid gap-4 py-4">
++          <Input
++            v-model="imageUrl"
++            type="text"
++            :placeholder="$t('placeholders.enterUrl')"
++            :aria-label="$t('placeholders.enterUrl')"
++            @keydown.enter.prevent="setImage"
++          />
++          <p v-if="showError" class="text-sm text-destructive">
++            {{ $t('editor.invalidImageUrl') }}
++          </p>
++        </div>
++        <DialogFooter>
++          <Button type="submit">
++            {{ $t('globals.messages.save') }}
++          </Button>
++        </DialogFooter>
++      </form>
++    </DialogContent>
++  </Dialog>
++</template>
++
++<script setup>
++import { ref } from 'vue'
++import { Button } from '@shared-ui/components/ui/button'
++import { Input } from '@shared-ui/components/ui/input'
++import {
++  Dialog,
++  DialogContent,
++  DialogFooter,
++  DialogHeader,
++  DialogTitle,
++  DialogDescription
++} from '@shared-ui/components/ui/dialog'
++import { httpsImageUrl } from './imageUrl'
++
++const props = defineProps({
++  editor: { type: Object, default: null }
++})
++
++const isOpen = ref(false)
++const imageUrl = ref('')
++const showError = ref(false)
++
++const open = () => {
++  imageUrl.value = ''
++  showError.value = false
++  isOpen.value = true
++}
++
++// Kuraka: signature images by URL. Only https is accepted; javascript: and data: never get in.
++const setImage = () => {
++  const src = httpsImageUrl(imageUrl.value)
++  if (!src) {
++    showError.value = true
++    return
++  }
++  props.editor?.chain().focus().setImage({ src }).run()
++  isOpen.value = false
++}
++
++defineExpose({ open })
++</script>
+diff --git a/frontend/apps/main/src/components/editor/EditorToolbar.vue b/frontend/apps/main/src/components/editor/EditorToolbar.vue
+index 9abe9113..2095dcce 100644
+--- a/frontend/apps/main/src/components/editor/EditorToolbar.vue
++++ b/frontend/apps/main/src/components/editor/EditorToolbar.vue
+@@ -333,6 +333,14 @@
+         </TooltipTrigger>
+         <TooltipContent>{{ $t('globals.terms.image', 1) }}</TooltipContent>
+       </Tooltip>
++      <Tooltip v-if="enableImageUrl">
++        <TooltipTrigger as-child>
++          <Button type="button" size="sm" variant="ghost" :aria-label="$t('editor.addImageUrl')" @click.prevent="emit('openImageUrl')">
++            <ImagePlus size="14" />
++          </Button>
++        </TooltipTrigger>
++        <TooltipContent>{{ $t('editor.addImageUrl') }}</TooltipContent>
++      </Tooltip>
+       <Tooltip>
+         <TooltipTrigger as-child>
+           <Button type="button" size="sm" variant="ghost" :aria-label="$t('editor.tooltip.youtube')" @click.prevent="emit('openYoutube')">
+@@ -407,6 +415,7 @@ import {
+   Info,
+   ListCollapse,
+   Image as ImageIcon,
++  ImagePlus,
+   Youtube as YoutubeIcon
+ } from 'lucide-vue-next'
+ import { Button } from '@shared-ui/components/ui/button'
+@@ -426,10 +435,11 @@ const props = defineProps({
+   showArticleTools: { type: Boolean, default: false },
+   showAi: { type: Boolean, default: false },
+   whatsapp: { type: Boolean, default: false },
+-  enableInlineImages: { type: Boolean, default: false }
++  enableInlineImages: { type: Boolean, default: false },
++  enableImageUrl: { type: Boolean, default: false }
+ })
+ 
+-const emit = defineEmits(['openLink', 'openYoutube', 'openImage', 'aiGenerationChange'])
++const emit = defineEmits(['openLink', 'openYoutube', 'openImage', 'openImageUrl', 'aiGenerationChange'])
+ 
+ const aiPromptStore = useAiPromptStore()
+ const isGenerating = ref(false)
+diff --git a/frontend/apps/main/src/components/editor/imageUrl.js b/frontend/apps/main/src/components/editor/imageUrl.js
+new file mode 100644
+index 00000000..93c43121
+--- /dev/null
++++ b/frontend/apps/main/src/components/editor/imageUrl.js
+@@ -0,0 +1,9 @@
++// Kuraka: returns the normalized URL when it is an https image URL, else ''.
++export const httpsImageUrl = (value) => {
++  try {
++    const url = new URL(String(value || '').trim())
++    return url.protocol === 'https:' && url.hostname ? url.href : ''
++  } catch {
++    return ''
++  }
++}
+diff --git a/frontend/apps/main/src/components/editor/imageUrl.test.js b/frontend/apps/main/src/components/editor/imageUrl.test.js
+new file mode 100644
+index 00000000..d45d1285
+--- /dev/null
++++ b/frontend/apps/main/src/components/editor/imageUrl.test.js
+@@ -0,0 +1,11 @@
++import { expect, it } from 'vitest'
++import { httpsImageUrl } from './imageUrl'
++
++it('accepts https image URLs only', () => {
++  expect(httpsImageUrl(' https://example.com/logo.png ')).toBe('https://example.com/logo.png')
++  expect(httpsImageUrl('http://example.com/logo.png')).toBe('')
++  expect(httpsImageUrl('javascript:alert(1)')).toBe('')
++  expect(httpsImageUrl('data:image/png;base64,AAAA')).toBe('')
++  expect(httpsImageUrl('//example.com/logo.png')).toBe('')
++  expect(httpsImageUrl('')).toBe('')
++})
+diff --git a/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue b/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue
+index 4b8005a3..905f4ca9 100644
+--- a/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue
++++ b/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue
+@@ -187,7 +187,7 @@
+         <Letter
+           v-if="conversationStore.replyChannel === 'email'"
+           :html="inboxSignature"
+-          class="native-html break-words"
++          class="native-html break-words [&_img]:h-auto [&_img]:max-w-[200px]"
+         />
+         <div v-else class="whitespace-pre-wrap break-words">{{ inboxSignature }}</div>
+       </div>
+@@ -269,6 +269,7 @@ import { useI18n } from 'vue-i18n'
+ import { validateEmail } from '@shared-ui/utils/string'
+ import { useMacroStore } from '@main/stores/macro'
+ import api from '@main/api'
++import { useReplySignature } from './useReplySignature'
+ import {
+   createLatestConversationSuggestionFetcher,
+   getConversationSuggestions as fetchConversationSuggestions
+@@ -407,7 +408,21 @@ const currentInbox = computed(() =>
+   inboxStore.inboxes.find((i) => i.id === conversationStore.replyInboxID)
+ )
+ const isWhatsAppQR = computed(() => isWhatsAppQRInbox(currentInbox.value))
+-const inboxSignature = computed(() => currentInbox.value?.signature)
++// Kuraka: with signatures by tag the backend picks the one that will be sent, using the conversation's tags.
++const inboxSignature = useReplySignature({
++  uuid: () => conversationStore.current?.uuid,
++  inboxSignature: () => currentInbox.value?.signature,
++  hasTagSignatures: () => (currentInbox.value?.tag_signatures?.length ?? 0) > 0,
++  triggers: () => [
++    conversationStore.current?.uuid,
++    conversationStore.replyInboxID,
++    (conversationStore.current?.tags || []).join('\n'),
++    conversationStore.tagsSavedCount,
++    currentInbox.value?.signature,
++    JSON.stringify(currentInbox.value?.tag_signatures ?? [])
++  ],
++  fetchSignature: async (uuid) => (await api.getConversationSignature(uuid)).data.data.signature
++})
+ const isCramped = useIsComposerCramped()
+ const emitter = useEmitter()
+ const { t } = useI18n()
+diff --git a/frontend/apps/main/src/features/conversation/useReplySignature.js b/frontend/apps/main/src/features/conversation/useReplySignature.js
+new file mode 100644
+index 00000000..1ac3448b
+--- /dev/null
++++ b/frontend/apps/main/src/features/conversation/useReplySignature.js
+@@ -0,0 +1,29 @@
++import { computed, ref, watch } from 'vue'
++
++// Kuraka: the signature shown under the composer. With signatures by tag the backend picks the one
++// that will be sent, so it is asked again whenever the conversation or its tags change.
++// `triggers` is a getter returning every value that should refresh it (uuid, inbox, tags...).
++export function useReplySignature({ uuid, inboxSignature, hasTagSignatures, triggers, fetchSignature }) {
++  const resolved = ref(null)
++  let latest = 0
++
++  const load = async () => {
++    const request = ++latest
++    const id = uuid()
++    if (!id || !hasTagSignatures()) {
++      resolved.value = null
++      return
++    }
++    try {
++      const signature = await fetchSignature(id)
++      if (request === latest) resolved.value = signature ?? ''
++    } catch {
++      if (request === latest) resolved.value = null
++    }
++  }
++  watch(triggers, load, { immediate: true })
++
++  return computed(() =>
++    hasTagSignatures() && resolved.value !== null ? resolved.value : inboxSignature()
++  )
++}
+diff --git a/frontend/apps/main/src/features/conversation/useReplySignature.test.js b/frontend/apps/main/src/features/conversation/useReplySignature.test.js
+new file mode 100644
+index 00000000..e8b53006
+--- /dev/null
++++ b/frontend/apps/main/src/features/conversation/useReplySignature.test.js
+@@ -0,0 +1,73 @@
++import { expect, it, vi } from 'vitest'
++import { nextTick, reactive } from 'vue'
++import { useReplySignature } from './useReplySignature'
++
++const settle = async () => {
++  for (let i = 0; i < 5; i++) await nextTick()
++}
++
++const NORMAL = 'Beck Roberts / Director de Operaciones / Zentauro Perú'
++const ENGLISH = 'Beck Roberts / COO | Zentauro Peru'
++
++const setup = (overrides = {}) => {
++  const state = reactive({ uuid: 'c1', tags: [], tagsSaved: 0, hasTagSignatures: true, ...overrides })
++  // Stands in for the backend rule: the english tag gets its own signature.
++  const fetchSignature = vi.fn(async () => (state.tags.includes('english') ? ENGLISH : NORMAL))
++  const signature = useReplySignature({
++    uuid: () => state.uuid,
++    inboxSignature: () => NORMAL,
++    hasTagSignatures: () => state.hasTagSignatures,
++    triggers: () => [state.uuid, state.tags.join('\n'), state.tagsSaved],
++    fetchSignature
++  })
++  return { state, signature, fetchSignature }
++}
++
++it('shows the signature the backend resolves for the conversation tags', async () => {
++  const { signature } = setup({ tags: ['english'] })
++  await settle()
++  expect(signature.value).toBe(ENGLISH)
++})
++
++it('updates live when tags are added or removed while composing', async () => {
++  const { state, signature } = setup()
++  await settle()
++  expect(signature.value).toBe(NORMAL)
++
++  state.tags.push('english')
++  await settle()
++  expect(signature.value).toBe(ENGLISH)
++
++  state.tags.splice(0)
++  await settle()
++  expect(signature.value).toBe(NORMAL)
++})
++
++it('keeps the inbox signature and skips the request without signatures by tag', async () => {
++  const { signature, fetchSignature } = setup({ hasTagSignatures: false, tags: ['english'] })
++  await settle()
++  expect(fetchSignature).not.toHaveBeenCalled()
++  expect(signature.value).toBe(NORMAL)
++})
++
++it('ignores an older answer that arrives after a newer one', async () => {
++  const { state, signature, fetchSignature } = setup()
++  await settle()
++  let answerOld
++  fetchSignature.mockImplementationOnce(() => new Promise((resolve) => (answerOld = resolve)))
++  state.tags.push('english')
++  await settle()
++  fetchSignature.mockResolvedValueOnce(ENGLISH)
++  state.tagsSaved++
++  await settle()
++  answerOld(NORMAL)
++  await settle()
++  expect(signature.value).toBe(ENGLISH)
++})
++
++it('falls back to the inbox signature when the request fails', async () => {
++  const { signature, fetchSignature } = setup()
++  fetchSignature.mockRejectedValueOnce(new Error('offline'))
++  await settle()
++  expect(signature.value).toBe(NORMAL)
++})
+diff --git a/frontend/apps/main/src/stores/conversation.js b/frontend/apps/main/src/stores/conversation.js
+index a63c3b84..7b7d4c04 100644
+--- a/frontend/apps/main/src/stores/conversation.js
++++ b/frontend/apps/main/src/stores/conversation.js
+@@ -1007,6 +1007,8 @@ export const useConversationStore = defineStore('conversation', () => {
+     }
+   }
+ 
++  const tagsSavedCount = ref(0)
++
+   async function updateConversationTags (uuid, action, tags) {
+     const source = conversation.data?.uuid === uuid
+       ? conversation.data
+@@ -1015,6 +1017,8 @@ export const useConversationStore = defineStore('conversation', () => {
+     applyTagsLocally(uuid, action, tags)
+     try {
+       await api.upsertTags(uuid, { action, tags })
++      // Kuraka: the composer reloads the signature by tag once the backend has the new tags.
++      tagsSavedCount.value++
+     } catch (error) {
+       if (previous) applyTagsLocally(uuid, TAG_ACTION.SET, previous)
+       emitter.emit(EMITTER_EVENTS.SHOW_TOAST, {
+@@ -1508,6 +1512,7 @@ export const useConversationStore = defineStore('conversation', () => {
+     mergeConversations,
+     replyChannel,
+     replyInboxID,
++    tagsSavedCount,
+     replyRerouted,
+     unmergeConversation,
+     reloadMergedConversation,
+diff --git a/frontend/apps/main/src/views/admin/inbox/EditInbox.test.js b/frontend/apps/main/src/views/admin/inbox/EditInbox.test.js
+index 691fe7a4..58622dcd 100644
+--- a/frontend/apps/main/src/views/admin/inbox/EditInbox.test.js
++++ b/frontend/apps/main/src/views/admin/inbox/EditInbox.test.js
+@@ -33,6 +33,20 @@ vi.mock('@main/components/editor/ArticleEditor.vue', () => ({
+     }
+   }
+ }))
++vi.mock('@/components/combobox/SelectTagCombobox.vue', () => ({
++  default: {
++    props: ['modelValue'],
++    emits: ['update:modelValue'],
++    setup(props, { emit }) {
++      return () =>
++        h('input', {
++          class: 'tag-picker',
++          value: props.modelValue,
++          onInput: (event) => emit('update:modelValue', event.target.value)
++        })
++    }
++  }
++}))
+ vi.mock('@/features/admin/inbox/EmailInboxForm.vue', () => ({
+   default: {
+     props: ['initialValues', 'submitForm', 'verifyAlias', 'aliasVerificationState', 'isLoading'],
+@@ -258,3 +272,66 @@ it('saves the edited email signature with the inbox', async () => {
+     expect.objectContaining({ signature: '<p>Support</p>' })
+   )
+ })
++
++// Kuraka: signatures by tag.
++const tagRows = () => [...root.querySelectorAll('[data-testid="tag-signature-row"]')]
++const type = async (element, value) => {
++  element.value = value
++  element.dispatchEvent(new Event('input'))
++  await settle()
++}
++const click = async (element) => {
++  element.click()
++  await settle()
++}
++
++it('lists the saved signatures by tag in order and says the first match wins', async () => {
++  vi.useFakeTimers()
++  const data = response([])
++  data.data.data.tag_signatures = [
++    { tag_id: 7, signature: '<p>Beck Roberts / COO | Zentauro Peru</p>' },
++    { tag_id: 9, signature: '<p>VIP</p>' }
++  ]
++  getInbox.mockResolvedValue(data)
++  app = createApp(EditInbox, { id: '1' })
++  app.config.globalProperties.$t = (key) => key
++  root = document.createElement('div')
++  app.mount(root)
++  await settle()
++
++  const rows = tagRows()
++  expect(rows).toHaveLength(2)
++  expect(rows[0].querySelector('.tag-picker').value).toBe('7')
++  expect(rows[0].querySelector('textarea').value).toBe('<p>Beck Roberts / COO | Zentauro Peru</p>')
++  expect(rows[1].querySelector('.tag-picker').value).toBe('9')
++  expect(root.textContent).toContain('inbox.tagSignaturesHelp')
++})
++
++it('adds, edits and removes signatures by tag and saves them in order', async () => {
++  await mount([])
++  const saved = response([])
++  saved.data.data.tag_signatures = [{ tag_id: 7, signature: '<p>COO</p>' }]
++  updateInbox.mockResolvedValue(saved)
++
++  await click(root.querySelector('[data-testid="tag-signature-add"]'))
++  await click(root.querySelector('[data-testid="tag-signature-add"]'))
++  expect(tagRows()).toHaveLength(2)
++  await type(tagRows()[0].querySelector('.tag-picker'), '7')
++  await type(tagRows()[0].querySelector('textarea'), '<p>COO</p>')
++  await type(tagRows()[1].querySelector('.tag-picker'), '9')
++  await type(tagRows()[1].querySelector('textarea'), '<p>VIP</p>')
++  await click(tagRows()[1].querySelector('[data-testid="tag-signature-remove"]'))
++  expect(tagRows()).toHaveLength(1)
++
++  await form.props.submitForm({ imap: {}, smtp: {} })
++
++  expect(updateInbox.mock.calls[0][1].tag_signatures).toEqual([{ tag_id: 7, signature: '<p>COO</p>' }])
++  expect(tagRows()).toHaveLength(1)
++})
++
++it('does not send the list when the signatures by tag did not change', async () => {
++  await mount([])
++  updateInbox.mockResolvedValue(response([]))
++  await form.props.submitForm({ imap: {}, smtp: {} })
++  expect(updateInbox.mock.calls[0][1]).not.toHaveProperty('tag_signatures')
++})
+diff --git a/frontend/apps/main/src/views/admin/inbox/EditInbox.vue b/frontend/apps/main/src/views/admin/inbox/EditInbox.vue
+index c835d936..ce654d92 100644
+--- a/frontend/apps/main/src/views/admin/inbox/EditInbox.vue
++++ b/frontend/apps/main/src/views/admin/inbox/EditInbox.vue
+@@ -27,12 +27,13 @@
+         <ArticleEditor
+           v-if="inbox.channel === 'email'"
+           v-model:htmlContent="signature"
+-          class="min-h-32 rounded-md border border-input p-2"
++          class="signature-editor min-h-32 rounded-md border border-input p-2"
+           role="group"
+           aria-labelledby="inbox-signature-label"
+           :auto-focus="false"
+           :disabled="isLoading"
+           enable-inline-images
++          enable-image-url
+           linked-model="inbox_signatures"
+         />
+         <Textarea
+@@ -44,6 +45,69 @@
+           rows="3"
+         />
+       </div>
++      <!-- Kuraka: signatures by tag, the first row whose tag is on the conversation wins. -->
++      <div v-if="supportsSignature" class="mb-6 space-y-3" data-testid="tag-signatures">
++        <div class="text-sm font-medium">{{ $t('inbox.tagSignatures') }}</div>
++        <p class="text-sm text-muted-foreground">{{ $t('inbox.tagSignaturesHelp') }}</p>
++        <div
++          v-for="(row, index) in tagSignatures"
++          :key="row.key"
++          class="space-y-2 rounded-md border border-input p-3"
++          data-testid="tag-signature-row"
++        >
++          <div class="flex items-center gap-2">
++            <SelectTagCombobox
++              v-model="row.tag"
++              value-field="id"
++              :disabled="isLoading"
++              :aria-label="$t('inbox.tagSignatureTag')"
++            />
++            <Button
++              type="button"
++              variant="ghost"
++              size="icon"
++              :disabled="isLoading"
++              :aria-label="$t('inbox.tagSignatureRemove')"
++              data-testid="tag-signature-remove"
++              @click="removeTagSignature(index)"
++            >
++              <Trash2 class="h-4 w-4" />
++            </Button>
++          </div>
++          <ArticleEditor
++            v-if="inbox.channel === 'email'"
++            v-model:htmlContent="row.signature"
++            class="signature-editor min-h-24 rounded-md border border-input p-2"
++            role="group"
++            :aria-label="$t('inbox.tagSignatures')"
++            :auto-focus="false"
++            :disabled="isLoading"
++            enable-inline-images
++            enable-image-url
++            linked-model="inbox_signatures"
++          />
++          <Textarea
++            v-else
++            v-model="row.signature"
++            :aria-label="$t('inbox.tagSignatures')"
++            :maxlength="500"
++            :disabled="isLoading"
++            rows="3"
++          />
++        </div>
++        <Button
++          v-if="tagSignatures.length < MAX_TAG_SIGNATURES"
++          type="button"
++          variant="outline"
++          size="sm"
++          :disabled="isLoading"
++          data-testid="tag-signature-add"
++          @click="addTagSignature"
++        >
++          <Plus class="mr-1 h-4 w-4" />
++          {{ $t('inbox.tagSignatureAdd') }}
++        </Button>
++      </div>
+       <EmailInboxForm
+         :initialValues="inbox"
+         :submitForm="submitForm"
+@@ -83,6 +147,9 @@ import api from '@/api'
+ import ArticleEditor from '@main/components/editor/ArticleEditor.vue'
+ import { hasPendingInlineUpload } from '@main/composables/useInlineImageUpload'
+ import { Textarea } from '@shared-ui/components/ui/textarea'
++import { Button } from '@shared-ui/components/ui/button'
++import { Plus, Trash2 } from 'lucide-vue-next'
++import SelectTagCombobox from '@/components/combobox/SelectTagCombobox.vue'
+ import EmailInboxForm from '@/features/admin/inbox/EmailInboxForm.vue'
+ import LivechatInboxForm from '@/features/admin/inbox/LivechatInboxForm.vue'
+ import WhatsAppInboxForm from '@/features/admin/inbox/WhatsAppInboxForm.vue'
+@@ -105,8 +172,26 @@ const formLoading = ref(false)
+ const isLoading = ref(false)
+ const inbox = ref({})
+ const signature = ref('')
++// Kuraka: ordered rows {key, tag, signature}; tag is the tag id as a string for the picker.
++const MAX_TAG_SIGNATURES = 20
++const tagSignatures = ref([])
++let tagSignatureKey = 0
++const toRows = (list) =>
++  (list ?? []).map((entry) => ({
++    key: ++tagSignatureKey,
++    tag: String(entry.tag_id),
++    signature: entry.signature ?? ''
++  }))
++const toTagSignaturePayload = () =>
++  tagSignatures.value.map((row) => ({ tag_id: Number(row.tag) || 0, signature: row.signature }))
++const addTagSignature = () => {
++  tagSignatures.value.push({ key: ++tagSignatureKey, tag: '', signature: '' })
++}
++const removeTagSignature = (index) => {
++  tagSignatures.value.splice(index, 1)
++}
+ const supportsSignature = computed(() =>
+-  ['email', 'whatsapp', 'messenger', 'instagram'].includes(inbox.value.channel)
++  ['email', 'whatsapp', 'messenger', 'instagram', 'livechat'].includes(inbox.value.channel)
+ )
+ const aliasVerificationState = ref({})
+ let verificationPollTimer = null
+@@ -118,7 +203,10 @@ const breadcrumbLinks = [
+ ]
+ 
+ const submitForm = (values) => {
+-  if (inbox.value.channel === 'email' && hasPendingInlineUpload(signature.value)) {
++  if (
++    inbox.value.channel === 'email' &&
++    [signature.value, ...tagSignatures.value.map((row) => row.signature)].some(hasPendingInlineUpload)
++  ) {
+     emitter.emit(EMITTER_EVENTS.SHOW_TOAST, {
+       variant: 'destructive',
+       description: t('inbox.signatureUploading')
+@@ -212,6 +300,12 @@ const submitForm = (values) => {
+   if (supportsSignature.value && signature.value !== (inbox.value.signature ?? '')) {
+     payload.signature = signature.value
+   }
++  if (
++    supportsSignature.value &&
++    JSON.stringify(toTagSignaturePayload()) !== JSON.stringify(inbox.value.tag_signatures ?? [])
++  ) {
++    payload.tag_signatures = toTagSignaturePayload()
++  }
+   return updateInbox(payload)
+ }
+ const updateInbox = async (payload) => {
+@@ -312,6 +406,7 @@ const setInboxData = (inboxData) => {
+   inboxData.aliases = inboxData?.aliases || []
+   inbox.value = inboxData
+   signature.value = inboxData.signature ?? ''
++  tagSignatures.value = toRows(inboxData.tag_signatures)
+   setAliasVerificationState(inboxData.aliases)
+   if (hasPendingAlias()) {
+     startVerificationPolling()
+@@ -349,3 +444,12 @@ const props = defineProps({
+   }
+ })
+ </script>
++
++<style>
++/* Kuraka: signature images are never wider than 200px, in the editor and in the sent email. */
++.signature-editor .tiptap img,
++.signature-editor .image-resizer {
++  max-width: 200px;
++  height: auto;
++}
++</style>
+diff --git a/i18n/en-US.json b/i18n/en-US.json
+index bb598d5c..915ace5c 100644
+--- a/i18n/en-US.json
++++ b/i18n/en-US.json
+@@ -934,6 +934,8 @@
+   "editor.hint.newLineCtrlK": "Shift + Enter to add a new line. Ctrl + K to open command bar.",
+   "editor.hint.newLineSend": "Shift + Enter to add a new line. Ctrl + Enter to send.",
+   "editor.invalidYoutubeUrl": "Enter a valid YouTube video URL.",
++  "editor.addImageUrl": "Image from URL",
++  "editor.invalidImageUrl": "Enter an image URL that starts with https://.",
+   "editor.newLine": "Shift + Enter to add a new line. ",
+   "editor.paragraph": "Paragraph",
+   "editor.table.addColumnAfter": "Add column right",
+@@ -1635,6 +1637,16 @@
+   "inbox.signatureEmailTooLong": "The email signature is too long.",
+   "inbox.signatureTextTooLong": "Use 500 characters or fewer.",
+   "inbox.signatureUploading": "Wait for the signature image to finish uploading.",
++  "inbox.signatureImageInvalid": "Signature images must be uploaded here or use an https:// URL.",
++  "inbox.tagSignatures": "Signatures by tag",
++  "inbox.tagSignaturesHelp": "If the conversation has the tag of a row, that signature replaces the one above. If it has several, the first row in the list wins.",
++  "inbox.tagSignatureAdd": "Add signature by tag",
++  "inbox.tagSignatureRemove": "Remove signature by tag",
++  "inbox.tagSignatureTag": "Tag",
++  "inbox.tagSignaturesTooMany": "Use {max} signatures by tag or fewer.",
++  "inbox.tagSignatureTagRequired": "Choose a tag for every signature by tag.",
++  "inbox.tagSignatureDuplicate": "A tag can only have one signature.",
++  "inbox.tagSignatureEmpty": "Write a signature for every tag.",
+   "inbox.emptyIMAP": "Empty IMAP config",
+   "inbox.emptySMTP": "Empty SMTP config",
+   "inbox.newInbox": "New inbox",
+diff --git a/i18n/es-ES.json b/i18n/es-ES.json
+index 3d1f1296..1e7dc83a 100644
+--- a/i18n/es-ES.json
++++ b/i18n/es-ES.json
+@@ -878,6 +878,16 @@
+   "inbox.signatureEmailTooLong": "La firma del correo es demasiado larga.",
+   "inbox.signatureTextTooLong": "Usa hasta 500 caracteres.",
+   "inbox.signatureUploading": "Espera a que termine de subirse la imagen de la firma.",
++  "inbox.signatureImageInvalid": "Las imágenes de la firma deben subirse aquí o usar una URL https://.",
++  "inbox.tagSignatures": "Firmas por etiqueta",
++  "inbox.tagSignaturesHelp": "Si la conversación tiene la etiqueta de una fila, esa firma reemplaza a la de arriba. Si tiene varias, gana la primera fila de la lista.",
++  "inbox.tagSignatureAdd": "Agregar firma por etiqueta",
++  "inbox.tagSignatureRemove": "Quitar firma por etiqueta",
++  "inbox.tagSignatureTag": "Etiqueta",
++  "inbox.tagSignaturesTooMany": "Usa {max} firmas por etiqueta o menos.",
++  "inbox.tagSignatureTagRequired": "Elige una etiqueta para cada firma por etiqueta.",
++  "inbox.tagSignatureDuplicate": "Una etiqueta solo puede tener una firma.",
++  "inbox.tagSignatureEmpty": "Escribe una firma para cada etiqueta.",
+   "inbox.emptyIMAP": "Configuración IMAP vacía",
+   "inbox.emptySMTP": "Configuración SMTP vacía",
+   "inbox.newInbox": "Nueva bandeja de entrada",
+@@ -1563,6 +1573,8 @@
+   "editor.displayAsButton": "Mostrar como botón",
+   "editor.heading": "Encabezado {level}",
+   "editor.invalidYoutubeUrl": "Ingresa una URL válida de un video de YouTube.",
++  "editor.addImageUrl": "Imagen desde una URL",
++  "editor.invalidImageUrl": "Ingresa una URL de imagen que empiece con https://.",
+   "editor.paragraph": "Párrafo",
+   "editor.table.addColumnAfter": "Agregar columna a la derecha",
+   "editor.table.addColumnBefore": "Agregar columna a la izquierda",
+diff --git a/internal/conversation/message.go b/internal/conversation/message.go
+index 62acc5b2..a301a63c 100644
+--- a/internal/conversation/message.go
++++ b/internal/conversation/message.go
+@@ -703,9 +703,13 @@ func (m *Manager) QueueReply(media []mmodels.Media, senderID int, conversationUU
+ 	}
+ 
+ 	isWhatsAppTemplate := inboxRecord.Channel == inbox.ChannelWhatsApp && extractInt(metaMap, "whatsapp_template_id") > 0
++	// Kuraka: the first tag entry matching the conversation's tags right now replaces the inbox signature.
+ 	var signature string
+-	if addSignature && !isWhatsAppTemplate && inboxRecord.Signature != nil {
+-		signature = *inboxRecord.Signature
++	if addSignature && !isWhatsAppTemplate {
++		signature, err = m.resolveInboxSignature(inboxRecord, conversationUUID)
++		if err != nil {
++			return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
++		}
+ 	}
+ 
+ 	var (
+@@ -747,6 +751,9 @@ func (m *Manager) QueueReply(media []mmodels.Media, senderID int, conversationUU
+ 			m.lo.Error("error generating source message id", "error", err)
+ 			return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+ 		}
++	case inbox.ChannelLiveChat:
++		// Kuraka: the widget renders HTML replies, so the plain text signature goes in with line breaks.
++		content += inboxSignatureSuffix(content, signature, inboxRecord.Channel)
+ 	case inbox.ChannelMessenger, inbox.ChannelInstagram:
+ 		content += inboxSignatureSuffix(content, signature, inboxRecord.Channel)
+ 		if err := m.prepareMetaOutbound(inboxRecord, route.UUID, len(media) > 0, metaMap); err != nil {
+@@ -791,17 +798,17 @@ func (m *Manager) QueueReply(media []mmodels.Media, senderID int, conversationUU
+ 
+ 	// Insert the message into the database
+ 	message = models.Message{
+-		ConversationUUID:  conversationUUID,
+-		SenderID:          senderID,
+-		UploadUserID:      senderID,
+-		Type:              models.MessageOutgoing,
+-		SenderType:        models.SenderTypeAgent,
+-		Status:            models.MessageStatusPending,
+-		Content:           content,
+-		ContentType:       contentType,
+-		Private:           false,
+-		Media:             media,
+-		SourceID:          null.NewString(sourceID, sourceID != ""),
++		ConversationUUID:    conversationUUID,
++		SenderID:            senderID,
++		UploadUserID:        senderID,
++		Type:                models.MessageOutgoing,
++		SenderType:          models.SenderTypeAgent,
++		Status:              models.MessageStatusPending,
++		Content:             content,
++		ContentType:         contentType,
++		Private:             false,
++		Media:               media,
++		SourceID:            null.NewString(sourceID, sourceID != ""),
+ 		MessageReceiverID:   contactID,
+ 		ReplyConversationID: null.NewInt(route.ID.Int, rerouted),
+ 		Meta:                metaJSON,
+diff --git a/internal/conversation/signature.go b/internal/conversation/signature.go
+index 01c50d93..8052a232 100644
+--- a/internal/conversation/signature.go
++++ b/internal/conversation/signature.go
+@@ -2,13 +2,85 @@ package conversation
+ 
+ import (
+ 	stdhtml "html"
++	"regexp"
++	"slices"
+ 	"strings"
+ 
+ 	"github.com/abhinavxd/libredesk/internal/inbox"
++	imodels "github.com/abhinavxd/libredesk/internal/inbox/models"
+ 	"golang.org/x/net/html"
+ 	"golang.org/x/net/html/atom"
+ )
+ 
++// signatureImageStyle caps signature images so a big logo never takes over the email.
++// Kuraka: also applied in the editor and the composer preview.
++const signatureImageStyle = "max-width:200px;height:auto"
++
++var (
++	signatureImgTag    = regexp.MustCompile(`(?i)<img\b[^>]*>`)
++	signatureStyleAttr = regexp.MustCompile(`(?i)\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')`)
++)
++
++// limitSignatureImages adds the max width style to every <img> of an HTML signature.
++func limitSignatureImages(signature string) string {
++	return signatureImgTag.ReplaceAllStringFunc(signature, func(tag string) string {
++		style := signatureImageStyle
++		if m := signatureStyleAttr.FindStringSubmatch(tag); m != nil {
++			existing := strings.Trim(strings.TrimSpace(m[1]+m[2]), ";")
++			if existing != "" {
++				style = existing + ";" + signatureImageStyle
++			}
++			tag = signatureStyleAttr.ReplaceAllString(tag, "")
++		}
++		tag = strings.TrimSuffix(tag, ">")
++		tag = strings.TrimSuffix(tag, "/")
++		return strings.TrimRight(tag, " ") + ` style="` + stdhtml.EscapeString(style) + `">`
++	})
++}
++
++// pickTagSignature returns the signature to send: the first tag entry whose tag is on the conversation, else the inbox one.
++// Kuraka: tags deleted since the inbox was saved never match, because a deleted tag leaves every conversation.
++func pickTagSignature(signature string, tagSignatures imodels.TagSignatures, conversationTagIDs []int) string {
++	for _, entry := range tagSignatures {
++		if strings.TrimSpace(entry.Signature) != "" && slices.Contains(conversationTagIDs, entry.TagID) {
++			return entry.Signature
++		}
++	}
++	return signature
++}
++
++// resolveInboxSignature returns the signature the agent reply to the conversation gets, tags read at call time.
++func (m *Manager) resolveInboxSignature(inboxRecord imodels.Inbox, conversationUUID string) (string, error) {
++	var signature string
++	if inboxRecord.Signature != nil {
++		signature = *inboxRecord.Signature
++	}
++	if len(inboxRecord.TagSignatures) == 0 {
++		return signature, nil
++	}
++	var tagIDs []int
++	if err := m.db.Select(&tagIDs, `SELECT ct.tag_id FROM conversation_tags ct
++		JOIN conversations c ON c.id = ct.conversation_id WHERE c.uuid = $1`, conversationUUID); err != nil {
++		m.lo.Error("error fetching conversation tags for the signature", "conversation_uuid", conversationUUID, "error", err)
++		return "", err
++	}
++	return pickTagSignature(signature, inboxRecord.TagSignatures, tagIDs), nil
++}
++
++// ReplySignature returns the signature that will be sent with the next agent reply, for the composer preview.
++func (m *Manager) ReplySignature(conversationUUID string) (string, error) {
++	var inboxID int
++	if err := m.db.Get(&inboxID, `SELECT route.inbox_id FROM conversations c
++		JOIN conversations route ON route.id = COALESCE(c.reply_conversation_id, c.id) WHERE c.uuid = $1`, conversationUUID); err != nil {
++		return "", err
++	}
++	inboxRecord, err := m.inboxStore.GetDBRecord(inboxID)
++	if err != nil {
++		return "", err
++	}
++	return m.resolveInboxSignature(inboxRecord, conversationUUID)
++}
++
+ // inboxSignatureSuffix returns the HTML to add before the channel formats the reply.
+ func inboxSignatureSuffix(content, signature, channel string) string {
+ 	signature = strings.TrimSpace(signature)
+@@ -23,13 +95,17 @@ func inboxSignatureSuffix(content, signature, channel string) string {
+ 		if text == "" && (!imgSrcPattern.MatchString(signature) || strings.HasSuffix(strings.TrimSpace(content), signature)) {
+ 			return ""
+ 		}
+-	case inbox.ChannelWhatsApp, inbox.ChannelMessenger, inbox.ChannelInstagram:
++	case inbox.ChannelWhatsApp, inbox.ChannelMessenger, inbox.ChannelInstagram, inbox.ChannelLiveChat:
+ 		signature = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(signature)
+ 		signature = strings.ReplaceAll(stdhtml.EscapeString(signature), "\n", "<br>")
+ 	default:
+ 		return ""
+ 	}
+ 
++	if channel == inbox.ChannelEmail {
++		signature = limitSignatureImages(signature)
++	}
++
+ 	normalized := strings.Join(strings.Fields(text), " ")
+ 	if normalized != "" {
+ 		body := strings.Join(strings.Fields(signatureHTMLText(content)), " ")
+diff --git a/internal/conversation/signature_test.go b/internal/conversation/signature_test.go
+index 13073fd5..5c3ade5c 100644
+--- a/internal/conversation/signature_test.go
++++ b/internal/conversation/signature_test.go
+@@ -1,25 +1,31 @@
+ package conversation
+ 
+ import (
++	"strings"
+ 	"testing"
+ 
+ 	"github.com/abhinavxd/libredesk/internal/conversation/models"
+ 	"github.com/abhinavxd/libredesk/internal/inbox"
+ 	metaChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/meta"
++	imodels "github.com/abhinavxd/libredesk/internal/inbox/models"
+ 	"github.com/abhinavxd/libredesk/internal/stringutil"
+ )
+ 
+ func TestInboxSignatureSuffix(t *testing.T) {
+ 	const logo = `<img src="/uploads/b8ef4a32-5237-42f3-84f1-cdb0318facb3" alt="">`
++	// Kuraka: sent signature images are capped at 200px wide.
++	const cappedLogo = `<img src="/uploads/b8ef4a32-5237-42f3-84f1-cdb0318facb3" alt="" style="max-width:200px;height:auto">`
+ 	for _, tc := range []struct {
+ 		name, channel, content, signature, want string
+ 	}{
+-		{"email HTML and uploaded logo", inbox.ChannelEmail, "<p>Hello</p>", "<strong>Support</strong>" + logo, "<br><br><strong>Support</strong>" + logo},
+-		{"email image only", inbox.ChannelEmail, "Hello", logo, "<br><br>" + logo},
++		{"email HTML and uploaded logo", inbox.ChannelEmail, "<p>Hello</p>", "<strong>Support</strong>" + logo, "<br><br><strong>Support</strong>" + cappedLogo},
++		{"email image only", inbox.ChannelEmail, "Hello", logo, "<br><br>" + cappedLogo},
+ 		{"duplicate image only", inbox.ChannelEmail, "Hello<br><br>" + logo, logo, ""},
+ 		{"no visible email signature", inbox.ChannelEmail, "Hello", "<p><br></p>", ""},
+ 		{"empty", inbox.ChannelWhatsApp, "Hello", "  ", ""},
+-		{"unsupported channel", inbox.ChannelLiveChat, "Hello", "Support", ""},
++		{"unsupported channel", inbox.ChannelSocial, "Hello", "Support", ""},
++		{"live chat plain text", inbox.ChannelLiveChat, "<p>Hello</p>", "A & B\nSupport", "<br><br>A &amp; B<br>Support"},
++		{"email image capped at 200px", inbox.ChannelEmail, "Hello", `<img src="https://example.com/logo.png" style="border:0">`, `<br><br><img src="https://example.com/logo.png" style="border:0;max-width:200px;height:auto">`},
+ 		{"duplicate HTML and whitespace", inbox.ChannelEmail, "<p>Hello</p><p> Your &nbsp; <b>team</b></p>", "<p>Your<br>team</p>", ""},
+ 		{"duplicate across inline formatting", inbox.ChannelEmail, "<p>Hello</p><h3>Sup<strong>port</strong></h3>", "<p>Support</p>", ""},
+ 		{"duplicate plain text", inbox.ChannelWhatsApp, "<p>Hello</p><p>Your &amp; my team</p>", "Your & my team", ""},
+@@ -50,3 +56,108 @@ func TestInboxSignatureChannelText(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// Kuraka: the real case, an inbox whose English conversations sign in English.
++func TestPickTagSignature(t *testing.T) {
++	const (
++		normal   = "Beck Roberts<br>Director de Operaciones<br>Zentauro Perú"
++		english  = "Beck Roberts<br>COO | Zentauro Peru"
++		englishT = 7
++		vipT     = 9
++		deletedT = 99
++	)
++	list := imodels.TagSignatures{
++		{TagID: deletedT, Signature: "Old signature"},
++		{TagID: englishT, Signature: english},
++		{TagID: vipT, Signature: "VIP signature"},
++	}
++	for _, tc := range []struct {
++		name string
++		list imodels.TagSignatures
++		tags []int
++		want string
++	}{
++		{"tag match", list, []int{englishT}, english},
++		{"no tags", list, nil, normal},
++		{"other tag", list, []int{42}, normal},
++		{"several matches, first in list wins", list, []int{vipT, englishT}, english},
++		{"deleted tag is ignored", imodels.TagSignatures{{TagID: deletedT, Signature: "Old signature"}}, []int{englishT}, normal},
++		{"empty entry is skipped", imodels.TagSignatures{{TagID: englishT, Signature: "  "}, {TagID: vipT, Signature: "VIP signature"}}, []int{englishT, vipT}, "VIP signature"},
++		{"no list", nil, []int{englishT}, normal},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			if got := pickTagSignature(normal, tc.list, tc.tags); got != tc.want {
++				t.Errorf("pickTagSignature() = %q, want %q", got, tc.want)
++			}
++		})
++	}
++}
++
++func TestTagSignatureByChannel(t *testing.T) {
++	const (
++		normalHTML    = "<p>Beck Roberts<br>Director de Operaciones<br>Zentauro Perú</p>"
++		englishHTML   = "<p>Beck Roberts<br>COO | Zentauro Peru</p>"
++		normalText    = "Beck Roberts\nDirector de Operaciones\nZentauro Perú"
++		englishText   = "Beck Roberts\nCOO | Zentauro Peru"
++		englishTag    = 3
++		unrelatedTag  = 4
++		replyBody     = "<p>Hello</p>"
++		replyEnglish  = "<p>Hi</p>"
++		sentEmailPlan = "<br><br>"
++	)
++	emailList := imodels.TagSignatures{{TagID: englishTag, Signature: englishHTML}}
++	textList := imodels.TagSignatures{{TagID: englishTag, Signature: englishText}}
++
++	t.Run("email", func(t *testing.T) {
++		for _, tc := range []struct {
++			name, body string
++			tags       []int
++			want       string
++		}{
++			{"tagged english", replyEnglish, []int{englishTag}, englishHTML},
++			{"not tagged", replyBody, []int{unrelatedTag}, normalHTML},
++			{"no tags", replyBody, nil, normalHTML},
++		} {
++			signature := pickTagSignature(normalHTML, emailList, tc.tags)
++			got := tc.body + inboxSignatureSuffix(tc.body, signature, inbox.ChannelEmail)
++			if want := tc.body + sentEmailPlan + tc.want; got != want {
++				t.Errorf("%s: sent %q, want %q", tc.name, got, want)
++			}
++			if tc.want == englishHTML && strings.Contains(got, "Director de Operaciones") {
++				t.Errorf("%s: the normal signature was also sent: %q", tc.name, got)
++			}
++		}
++	})
++
++	t.Run("whatsapp", func(t *testing.T) {
++		for _, tc := range []struct {
++			name string
++			tags []int
++			want string
++		}{
++			{"tagged english", []int{englishTag}, "Hello\n\n" + englishText},
++			{"not tagged", []int{unrelatedTag}, "Hello\n\n" + normalText},
++		} {
++			signature := pickTagSignature(normalText, textList, tc.tags)
++			content := replyBody + inboxSignatureSuffix(replyBody, signature, inbox.ChannelWhatsApp)
++			if got := stringutil.HTML2WhatsApp(content); got != tc.want {
++				t.Errorf("%s: sent %q, want %q", tc.name, got, tc.want)
++			}
++		}
++	})
++
++	t.Run("no signature option sends neither", func(t *testing.T) {
++		// QueueReply resolves nothing when the agent opts out; the suffix of an empty signature is empty.
++		if got := inboxSignatureSuffix(replyBody, "", inbox.ChannelEmail); got != "" {
++			t.Errorf("suffix without signature = %q", got)
++		}
++	})
++
++	t.Run("already signed message is not signed twice", func(t *testing.T) {
++		signature := pickTagSignature(normalHTML, emailList, []int{englishTag})
++		body := "<p>Hi</p><br><br>" + signature
++		if got := inboxSignatureSuffix(body, signature, inbox.ChannelEmail); got != "" {
++			t.Errorf("suffix = %q, want empty", got)
++		}
++	})
++}
+diff --git a/internal/inbox/inbox.go b/internal/inbox/inbox.go
+index 2c6333fd..7d6ec38a 100644
+--- a/internal/inbox/inbox.go
++++ b/internal/inbox/inbox.go
+@@ -310,7 +310,7 @@ func (m *Manager) Create(inbox imodels.Inbox) (imodels.Inbox, error) {
+ 	defer func() { _ = tx.Rollback() }()
+ 
+ 	var createdInbox imodels.Inbox
+-	if err := tx.Stmtx(m.queries.InsertInbox).Get(&createdInbox, inbox.Channel, encryptedConfig, inbox.Name, inbox.From, inbox.Enabled, inbox.CSATEnabled, inbox.PromptTagsOnReply, inbox.ReopenWindowHours, inbox.Secret, inbox.LinkedEmailInboxID, inbox.FromNameTemplate, inbox.Signature); err != nil {
++	if err := tx.Stmtx(m.queries.InsertInbox).Get(&createdInbox, inbox.Channel, encryptedConfig, inbox.Name, inbox.From, inbox.Enabled, inbox.CSATEnabled, inbox.PromptTagsOnReply, inbox.ReopenWindowHours, inbox.Secret, inbox.LinkedEmailInboxID, inbox.FromNameTemplate, inbox.Signature, inbox.TagSignatures); err != nil {
+ 		return imodels.Inbox{}, m.persistenceError("creating inbox", err)
+ 	}
+ 	if inbox.Channel == ChannelEmail {
+@@ -520,7 +520,7 @@ func (m *Manager) Update(id int, inbox imodels.Inbox) (imodels.Inbox, error) {
+ 	}
+ 
+ 	var updatedInbox imodels.Inbox
+-	if err := tx.Stmtx(m.queries.Update).Get(&updatedInbox, id, inbox.Channel, encryptedConfig, inbox.Name, inbox.From, inbox.CSATEnabled, inbox.PromptTagsOnReply, inbox.ReopenWindowHours, inbox.Enabled, inbox.Secret, inbox.LinkedEmailInboxID, inbox.FromNameTemplate, inbox.Signature); err != nil {
++	if err := tx.Stmtx(m.queries.Update).Get(&updatedInbox, id, inbox.Channel, encryptedConfig, inbox.Name, inbox.From, inbox.CSATEnabled, inbox.PromptTagsOnReply, inbox.ReopenWindowHours, inbox.Enabled, inbox.Secret, inbox.LinkedEmailInboxID, inbox.FromNameTemplate, inbox.Signature, inbox.TagSignatures); err != nil {
+ 		m.lo.Error("error updating inbox", "error", err)
+ 		return imodels.Inbox{}, m.persistenceError("updating inbox", err)
+ 	}
+diff --git a/internal/inbox/models/models.go b/internal/inbox/models/models.go
+index 92087cc6..9cc5ec33 100644
+--- a/internal/inbox/models/models.go
++++ b/internal/inbox/models/models.go
+@@ -4,6 +4,7 @@ import (
+ 	"crypto/tls"
+ 	"database/sql/driver"
+ 	"encoding/json"
++	"fmt"
+ 	"net/smtp"
+ 	"strings"
+ 	"time"
+@@ -28,23 +29,25 @@ const (
+ 
+ // Inbox represents a inbox record in DB.
+ type Inbox struct {
+-	ID                 int             `db:"id" json:"id"`
+-	UUID               string          `db:"uuid" json:"uuid"`
+-	CreatedAt          time.Time       `db:"created_at" json:"created_at"`
+-	UpdatedAt          time.Time       `db:"updated_at" json:"updated_at"`
+-	Name               string          `db:"name" json:"name"`
+-	DeletedAt          *time.Time      `db:"deleted_at" json:"-"`
+-	Channel            string          `db:"channel" json:"channel"`
+-	Enabled            bool            `db:"enabled" json:"enabled"`
+-	CSATEnabled        bool            `db:"csat_enabled" json:"csat_enabled"`
+-	PromptTagsOnReply  bool            `db:"prompt_tags_on_reply" json:"prompt_tags_on_reply"`
+-	ReopenWindowHours  int             `db:"reopen_window_hours" json:"reopen_window_hours"`
+-	From               string          `db:"from" json:"from"`
+-	Aliases            EmailAliases    `db:"aliases" json:"aliases"`
+-	FromNameTemplate   string          `db:"from_name_template" json:"from_name_template"`
++	ID                int          `db:"id" json:"id"`
++	UUID              string       `db:"uuid" json:"uuid"`
++	CreatedAt         time.Time    `db:"created_at" json:"created_at"`
++	UpdatedAt         time.Time    `db:"updated_at" json:"updated_at"`
++	Name              string       `db:"name" json:"name"`
++	DeletedAt         *time.Time   `db:"deleted_at" json:"-"`
++	Channel           string       `db:"channel" json:"channel"`
++	Enabled           bool         `db:"enabled" json:"enabled"`
++	CSATEnabled       bool         `db:"csat_enabled" json:"csat_enabled"`
++	PromptTagsOnReply bool         `db:"prompt_tags_on_reply" json:"prompt_tags_on_reply"`
++	ReopenWindowHours int          `db:"reopen_window_hours" json:"reopen_window_hours"`
++	From              string       `db:"from" json:"from"`
++	Aliases           EmailAliases `db:"aliases" json:"aliases"`
++	FromNameTemplate  string       `db:"from_name_template" json:"from_name_template"`
+ 	// Kuraka: the client domain the inbox belongs to; the inbox switcher groups by it.
+-	ClientDomain       string          `db:"client_domain" json:"client_domain"`
+-	Signature          *string         `db:"signature" json:"signature,omitempty"`
++	ClientDomain string  `db:"client_domain" json:"client_domain"`
++	Signature    *string `db:"signature" json:"signature,omitempty"`
++	// Kuraka: signatures that replace the normal one for conversations with a given tag.
++	TagSignatures      TagSignatures   `db:"tag_signatures" json:"tag_signatures"`
+ 	Config             json.RawMessage `db:"config" json:"config"`
+ 	Secret             null.String     `db:"secret" json:"secret"`
+ 	LinkedEmailInboxID null.Int        `db:"linked_email_inbox_id" json:"linked_email_inbox_id"`
+@@ -54,6 +57,51 @@ type Inbox struct {
+ 	TokenInvalid bool `db:"-" json:"token_invalid,omitempty"`
+ }
+ 
++// TagSignature is the signature sent instead of the inbox one when the conversation has the tag.
++// Kuraka: the tag is referenced by id so renaming it keeps the entry working.
++type TagSignature struct {
++	TagID     int    `json:"tag_id"`
++	Signature string `json:"signature"`
++}
++
++// TagSignatures is an ordered list: the first entry whose tag is on the conversation wins.
++// A nil list means "not provided", so updates keep the stored value.
++type TagSignatures []TagSignature
++
++// Scan implements sql.Scanner for the JSONB column.
++func (t *TagSignatures) Scan(src any) error {
++	var raw []byte
++	switch v := src.(type) {
++	case nil:
++		*t = TagSignatures{}
++		return nil
++	case []byte:
++		raw = v
++	case string:
++		raw = []byte(v)
++	default:
++		return fmt.Errorf("unsupported type %T for tag signatures", src)
++	}
++	list := TagSignatures{}
++	if err := json.Unmarshal(raw, &list); err != nil {
++		return err
++	}
++	*t = list
++	return nil
++}
++
++// Value implements driver.Valuer. A nil list is stored as NULL so COALESCE keeps the existing value.
++func (t TagSignatures) Value() (driver.Value, error) {
++	if t == nil {
++		return nil, nil
++	}
++	b, err := json.Marshal(t)
++	if err != nil {
++		return nil, err
++	}
++	return string(b), nil
++}
++
+ // EmailAlias is an owned non-primary inbox address.
+ type EmailAlias struct {
+ 	Email              string     `json:"email"`
+diff --git a/internal/inbox/queries.sql b/internal/inbox/queries.sql
+index 186c8a8f..ac57d7a3 100644
+--- a/internal/inbox/queries.sql
++++ b/internal/inbox/queries.sql
+@@ -1,32 +1,32 @@
+ -- name: get-active-inboxes
+-SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, client_domain, signature, linked_email_inbox_id,
++SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, client_domain, signature, tag_signatures, linked_email_inbox_id,
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('email', email, 'verification_status', verification_status, 'verified_at', verified_at) ORDER BY position, id) FROM inbox_email_addresses WHERE inbox_id = inboxes.id AND kind = 'alias'), '[]'::jsonb) AS aliases
+ FROM inboxes where enabled is TRUE and deleted_at is NULL;
+ 
+ -- name: get-all-inboxes
+-SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, client_domain, signature, linked_email_inbox_id,
++SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, client_domain, signature, tag_signatures, linked_email_inbox_id,
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('email', email, 'verification_status', verification_status, 'verified_at', verified_at) ORDER BY position, id) FROM inbox_email_addresses WHERE inbox_id = inboxes.id AND kind = 'alias'), '[]'::jsonb) AS aliases
+ FROM inboxes where deleted_at is NULL;
+ 
+ -- name: insert-inbox
+ INSERT INTO inboxes
+-(channel, config, "name", "from", enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, secret, linked_email_inbox_id, from_name_template, signature)
+-VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12, ''))
++(channel, config, "name", "from", enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, secret, linked_email_inbox_id, from_name_template, signature, tag_signatures)
++VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12, ''), COALESCE($13::jsonb, '[]'::jsonb))
+ RETURNING *, '[]'::jsonb AS aliases
+ 
+ -- name: get-inbox
+-SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, client_domain, signature, secret, linked_email_inbox_id,
++SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, client_domain, signature, tag_signatures, secret, linked_email_inbox_id,
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('email', email, 'verification_status', verification_status, 'verified_at', verified_at) ORDER BY position, id) FROM inbox_email_addresses WHERE inbox_id = inboxes.id AND kind = 'alias'), '[]'::jsonb) AS aliases
+ FROM inboxes where inboxes.id = $1 and deleted_at is NULL;
+ 
+ -- name: get-inbox-by-uuid
+-SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, client_domain, signature, secret, linked_email_inbox_id,
++SELECT inboxes.id, uuid, created_at, updated_at, "name", deleted_at, channel, enabled, csat_enabled, prompt_tags_on_reply, reopen_window_hours, config, "from", from_name_template, client_domain, signature, tag_signatures, secret, linked_email_inbox_id,
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('email', email, 'verification_status', verification_status, 'verified_at', verified_at) ORDER BY position, id) FROM inbox_email_addresses WHERE inbox_id = inboxes.id AND kind = 'alias'), '[]'::jsonb) AS aliases
+ FROM inboxes where uuid = $1 and deleted_at is NULL;
+ 
+ -- name: update
+ UPDATE inboxes
+-set channel = $2, config = $3, "name" = $4, "from" = $5, csat_enabled = $6, prompt_tags_on_reply = $7, reopen_window_hours = $8, enabled = $9, secret = $10, linked_email_inbox_id = $11, from_name_template = $12, signature = COALESCE($13, signature), updated_at = now()
++set channel = $2, config = $3, "name" = $4, "from" = $5, csat_enabled = $6, prompt_tags_on_reply = $7, reopen_window_hours = $8, enabled = $9, secret = $10, linked_email_inbox_id = $11, from_name_template = $12, signature = COALESCE($13, signature), tag_signatures = COALESCE($14::jsonb, tag_signatures), updated_at = now()
+ where id = $1 and deleted_at is NULL
+ RETURNING *, '[]'::jsonb AS aliases;
+ 
+diff --git a/internal/kuraka/migrate.go b/internal/kuraka/migrate.go
+index ddaaf27c..8ae799aa 100644
+--- a/internal/kuraka/migrate.go
++++ b/internal/kuraka/migrate.go
+@@ -50,7 +50,8 @@ func Migrate(db *sqlx.DB) error {
+ 		return err
+ 	}
+ 	_, err = tx.Exec(`ALTER TABLE inboxes ADD COLUMN IF NOT EXISTS client_domain TEXT NOT NULL DEFAULT '' CHECK (length(client_domain) <= 253),
+-    ADD COLUMN IF NOT EXISTS signature TEXT NOT NULL DEFAULT ''`)
++    ADD COLUMN IF NOT EXISTS signature TEXT NOT NULL DEFAULT '',
++    ADD COLUMN IF NOT EXISTS tag_signatures JSONB NOT NULL DEFAULT '[]'`)
+ 	if err != nil {
+ 		return err
+ 	}
+diff --git a/schema.sql b/schema.sql
+index b7c499f9..976009ad 100644
+--- a/schema.sql
++++ b/schema.sql
+@@ -125,6 +125,8 @@ CREATE TABLE inboxes (
+ 	-- Kuraka: the client domain the inbox belongs to, for the inbox switcher.
+ 	client_domain TEXT NOT NULL DEFAULT '' CHECK (length(client_domain) <= 253),
+ 	signature TEXT NOT NULL DEFAULT '',
++	-- Kuraka: ordered [{tag_id, signature}] that replace the signature for conversations with the tag.
++	tag_signatures JSONB NOT NULL DEFAULT '[]',
+ 	secret TEXT NULL,
+ 	linked_email_inbox_id INT REFERENCES inboxes(id) ON DELETE SET NULL,
+ 	CONSTRAINT constraint_inboxes_on_name CHECK (length("name") <= 140)
