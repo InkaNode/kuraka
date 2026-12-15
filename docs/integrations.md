@@ -125,7 +125,7 @@ Instagram and Facebook direct messages stay in the Messenger and Instagram inbox
 
 **In Libredesk:** each Rizamo thread is one conversation, with one contact per thread (people are never merged by name). The conversation shows the post (text, picture, link) or the review (stars and Google's state of the reply) above the messages. Agents reply with text only, up to the network's limit: 2000 characters on Instagram, Facebook, YouTube, Google and Telegram, 1248 on LinkedIn, 1200 on TikTok, 500 on Threads and 300 on Bluesky, with no inbox signature. Comment and review replies are public. On comments, the message menu can hide or show a comment on the network, like it, or delete it (deleting the comment that started the thread closes the conversation to replies). A reply Rizamo reports as failed can be retried; Rizamo never sends it twice. A thread where only the account wrote, such as a reply made in the network's app, arrives resolved; a new message from someone reopens it.
 
-**Delivery:** every 15 minutes Kuraka also reads Rizamo's event list from the last run (minus 10 minutes), so events the webhook missed still arrive. Messages from before the inbox existed are not imported. Deleting an inbox in the section deletes it in Libredesk; its past conversations stay.
+**Delivery:** every 15 minutes Kuraka also reads Rizamo's event list from the last run (minus 10 minutes), so events the webhook missed still arrive. Messages from before the inbox existed are not imported. **Rename** changes the inbox's name in Libredesk and in the panel; a name changed in Libredesk alone is not seen by the panel. Deleting an inbox in the section deletes it in Libredesk; its past conversations stay.
 
 ## Migration tool (Phase 5)
 

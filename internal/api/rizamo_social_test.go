@@ -29,10 +29,11 @@ import (
 // fakeSocial is what a fake helpdesk made of social inboxes. lost drops that
 // many answers after making the inbox; refuse answers with a refusal.
 type fakeSocial struct {
-	ids    map[string]int64
-	made   []libredesk.SocialInbox
-	lost   int
-	refuse bool
+	ids       map[string]int64
+	made      []libredesk.SocialInbox
+	lost      int
+	refuse    bool
+	renameErr error
 }
 
 var socialDesks sync.Map // *fakeHelpdesk -> *fakeSocial
@@ -59,6 +60,17 @@ func (f *fakeHelpdesk) CreateSocialInbox(_ context.Context, in libredesk.SocialI
 		return 0, errors.New("timeout")
 	}
 	return id, nil
+}
+
+func (f *fakeHelpdesk) RenameInbox(_ context.Context, id int64, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fs := f.social()
+	if fs.renameErr != nil {
+		return fs.renameErr
+	}
+	f.renamed = append(f.renamed, fmt.Sprintf("%d %s", id, name))
+	return nil
 }
 
 // socialKindsOf writes an account's kinds as "kind:available:reason".
@@ -263,8 +275,24 @@ func TestRizamoSocialInboxes(t *testing.T) {
 		t.Fatalf("missing account: %v", g)
 	}
 
-	// Deleting: a failed Libredesk call keeps the inbox working.
+	// Renaming: Libredesk first, so a failed call keeps the old name.
 	path := fmt.Sprintf("%s/inboxes/%v", base, got["id"])
+	cb.do("PUT", path, map[string]any{"name": "Other"}, 404)
+	assertCode(t, ca.do("PUT", path, map[string]any{"name": "  "}, 422), "invalid_input")
+	fs.renameErr = errors.New("down")
+	assertCode(t, ca.do("PUT", path, map[string]any{"name": "IG comments"}, 502), "helpdesk_error")
+	if row, _ := h.st.GetRizamoInbox(ctx, row.ID); row.Name == "IG comments" {
+		t.Fatalf("renamed after failed call: %+v", row)
+	}
+	fs.renameErr = nil
+	if out := object(t, ca.do("PUT", path, map[string]any{"name": " IG comments "}, 200)); out["name"] != "IG comments" {
+		t.Fatalf("rename: %v", out)
+	}
+	if row, _ := h.st.GetRizamoInbox(ctx, row.ID); row.Name != "IG comments" || !slices.Contains(hd.renamed, fmt.Sprintf("%d IG comments", row.InboxID)) {
+		t.Fatalf("after rename: %+v %v", row, hd.renamed)
+	}
+
+	// Deleting: a failed Libredesk call keeps the inbox working.
 	cb.do("DELETE", path, nil, 404)
 	hd.deleteErr = errors.New("down")
 	ca.do("DELETE", path, nil, 502)

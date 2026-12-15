@@ -109,6 +109,21 @@ export function socialInboxesSection(view, mine, notice) {
     } catch (err) { mount(notice, errorBox(inboxError(err))); notice.firstChild?.focus(); }
   }
 
+  function rename(inbox) {
+    const name = textInput({ required: true, maxlength: 128, value: inbox.name });
+    const form = h('form', { class: 'stack gap-2' },
+      field({ label: t('socialInbox.name'), input: name }),
+      h('div', { class: 'row gap-1' }, button({ label: t('save'), variant: 'primary', type: 'submit' })));
+    const dialog = modal({ title: t('socialInbox.rename.title', { name: inbox.name }), body: form,
+      actions: [button({ label: t('cancel'), onClick: () => dialog.close() })] });
+    submitForm(form, async () => {
+      const out = await api('PUT', path(view, `/inboxes/${encodeURIComponent(inbox.id)}`), { name: name.value.trim() });
+      dialog.close();
+      toast(t('socialInbox.renamed', { name: out.name }));
+      reload();
+    }, { onError: err => formError(form, inboxError(err)) });
+  }
+
   async function reconnect(account, trigger) {
     trigger.disabled = true;
     mount(notice);
@@ -133,6 +148,9 @@ export function socialInboxesSection(view, mine, notice) {
     const inboxes = a.inboxes.map(inbox => h('li', { class: 'row gap-1' },
       h('span', { class: 'channel-name row gap-1' }, badge(t(`socialInbox.kind.${inbox.kind}`)), h('span', {}, inbox.name),
         badge(t(`socialInbox.inbox.${inbox.status}`), INBOX_KIND[inbox.status])),
+      inbox.status === 'active'
+        ? button({ label: t('socialInbox.rename'), icon: 'edit', variant: 'ghost', ariaLabel: `${t('socialInbox.rename')}: ${inbox.name}`, onClick: () => rename(inbox) })
+        : null,
       button({ label: t('socialInbox.delete'), icon: 'x', variant: 'ghost', ariaLabel: `${t('socialInbox.delete')}: ${inbox.name}`, onClick: () => remove(a, inbox) })));
     const kinds = a.kinds.filter(k => k.reason !== 'exists').map(k => k.available
       ? button({ label: t('socialInbox.addKind', { kind: t(`socialInbox.kind.${k.kind}`) }), icon: 'plus',

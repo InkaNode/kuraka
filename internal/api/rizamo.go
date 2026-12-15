@@ -57,6 +57,7 @@ func (s *Server) rizamoRoutes(route func(string, string, bool, bool, endpoint)) 
 	route("DELETE /api/v1/domains/{id}/social/{channel}", "social.unlink", false, false, s.unlinkSocial)
 	route("GET /api/v1/domains/{id}/social/inboxes", "social.inbox.list", false, false, s.socialInboxes)
 	route("POST /api/v1/domains/{id}/social/inboxes", "social.inbox.create", false, false, s.createSocialInbox)
+	route("PUT /api/v1/domains/{id}/social/inboxes/{inbox}", "social.inbox.rename", false, false, s.renameSocialInbox)
 	route("DELETE /api/v1/domains/{id}/social/inboxes/{inbox}", "social.inbox.delete", false, false, s.deleteSocialInbox)
 }
 

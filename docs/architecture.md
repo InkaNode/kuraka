@@ -133,6 +133,7 @@ Errors: `{"error": {"code": "not_found", "message": "..."}}` with a matching HTT
 | `PUT /rizamo/tenants/{id}` | superadmin | `{connect: bool}`: whether the tenant's admins may connect new accounts |
 | `GET /domains/{id}/social/inboxes` | session | `{can_connect, accounts: [{id, network, username, name, status, billing, login, reconnect_by, can_reconnect, messages_off, bot_replies, meta_inbox, kinds: [{kind, available, reason}], inboxes}]}`; `reason` is `disconnected`, `billing`, `capability` or `exists`. superadmin also gets `profile_id`, `profile_name`, `tenant_profile` |
 | `POST /domains/{id}/social/inboxes` | session | `{account_id, kind, helpdesk_id, name}`: creates the `social` inbox; 201, or 200 when it already exists. `409` taken by another domain or helpdesk, `422 account_disconnected`, `account_inactive`, `capability_missing` |
+| `PUT /domains/{id}/social/inboxes/{inbox}` | session | `{name}`: renames the Libredesk inbox (`PUT /api/v1/inboxes/{id}/name`), then the row. `409` while it is still provisioning, `502` keeps the old name |
 | `DELETE /domains/{id}/social/inboxes/{inbox}` | session | deletes the Libredesk inbox, then the row; 204. `502` keeps the inbox active |
 
 `POST /domains/{id}/social/connect` also takes `{network, target: "inboxes"}` for any network but X and Pinterest (Instagram still signs in with Facebook), and `{account_id}` to reconnect an account with its `connectionId`. A new connection answers `403 rizamo_connect_off` unless the caller is a superadmin or the tenant is in `rizamo_connect`.

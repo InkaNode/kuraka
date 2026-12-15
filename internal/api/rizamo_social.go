@@ -353,9 +353,8 @@ func (s *Server) createSocialInbox(_ http.ResponseWriter, r *http.Request) (any,
 	if err := decode(r, &in); err != nil {
 		return nil, err
 	}
-	in.Name = strings.TrimSpace(in.Name)
-	if in.Name == "" || utf8.RuneCountInString(in.Name) > 128 {
-		return nil, invalid("name")
+	if in.Name, err = socialInboxName(in.Name); err != nil {
+		return nil, err
 	}
 	if !rizamoAccountID.MatchString(in.AccountID) {
 		return nil, invalid("account_id")
@@ -428,6 +427,60 @@ func (s *Server) createSocialInbox(_ http.ResponseWriter, r *http.Request) (any,
 	s.tagInbox(ctx, desk, d.Name, inboxID)
 	row.InboxID, row.Status = inboxID, "active"
 	return reply{201, socialInboxJSON(row)}, nil
+}
+
+func socialInboxName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || utf8.RuneCountInString(name) > 128 {
+		return "", invalid("name")
+	}
+	return name, nil
+}
+
+// renameSocialInbox renames the Libredesk inbox, then the row, so the panel
+// shows the helpdesk's name.
+func (s *Server) renameSocialInbox(_ http.ResponseWriter, r *http.Request) (any, error) {
+	d, err := s.authorizedDomain(r)
+	if err != nil {
+		return nil, err
+	}
+	id, err := positiveID(r.PathValue("inbox"), "inbox")
+	if err != nil {
+		return nil, err
+	}
+	var in struct {
+		Name string `json:"name"`
+	}
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	if in.Name, err = socialInboxName(in.Name); err != nil {
+		return nil, err
+	}
+	ctx := r.Context()
+	row, err := s.st.GetRizamoInbox(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if row.DomainID != d.ID {
+		return nil, authz.ErrNotFound
+	}
+	state(r).detail = row.AccountID + " " + row.Kind
+	if row.Status != "active" {
+		return nil, conflict("The inbox is not ready yet")
+	}
+	_, desk, err := s.tenantHelpdesk(ctx, d, row.HelpdeskID)
+	if err != nil {
+		return nil, err
+	}
+	if err := desk.RenameInbox(ctx, row.InboxID, in.Name); err != nil {
+		return nil, helpdeskFailure("Inbox rename failed", err)
+	}
+	if err := s.st.RenameRizamoInbox(ctx, row.ID, in.Name); err != nil {
+		return nil, err
+	}
+	row.Name = in.Name
+	return socialInboxJSON(row), nil
 }
 
 // deleteSocialInbox deletes the Libredesk inbox and the row. The relay stops

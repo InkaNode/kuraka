@@ -918,6 +918,17 @@ func (c *Client) DeleteInbox(ctx context.Context, id int64) error {
 	return err
 }
 
+// RenameInbox changes only an inbox's name, through the route Kuraka's inbox
+// switcher patch adds. A missing inbox, or a helpdesk without the patch, yields
+// ErrNotFound.
+func (c *Client) RenameInbox(ctx context.Context, id int64, name string) error {
+	err := c.do(ctx, http.MethodPut, "/api/v1/inboxes/"+strconv.FormatInt(id, 10)+"/name", map[string]string{"name": name}, nil)
+	if ae, ok := errors.AsType[*APIError](err); ok && ae.Status == http.StatusNotFound {
+		return ErrNotFound
+	}
+	return err
+}
+
 // do sends a request and decodes the envelope's data into out (if non-nil).
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
 	var rd io.Reader

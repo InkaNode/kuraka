@@ -359,6 +359,10 @@ func (s *Store) ActivateRizamoInbox(ctx context.Context, id, inboxID int64) erro
 	return s.execOne(ctx, "activate rizamo inbox", `UPDATE rizamo_inboxes SET inbox_id = ?, status = 'active' WHERE id = ?`, inboxID, id)
 }
 
+func (s *Store) RenameRizamoInbox(ctx context.Context, id int64, name string) error {
+	return s.execOne(ctx, "rename rizamo inbox", `UPDATE rizamo_inboxes SET name = ? WHERE id = ?`, name, id)
+}
+
 func (s *Store) DisableRizamoInbox(ctx context.Context, id int64) error {
 	return s.execOne(ctx, "disable rizamo inbox", `UPDATE rizamo_inboxes SET status = 'disabled' WHERE id = ?`, id)
 }
