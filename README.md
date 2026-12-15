@@ -75,11 +75,14 @@ This release merges conversations and brings comments, Google reviews and Bluesk
 #### Libredesk patches
 
 - Merge and separate conversations, read their combined history and reply through the chosen channel.
-- Add `social` inboxes: one conversation per Rizamo thread with its post or review, text replies within each network's limit, and hiding, liking or deleting comments on the network.
+- Add `social` inboxes: one conversation per Rizamo thread with its post or review, text replies within each network's limit, and hiding, liking or deleting comments on the network. Deleted comments stay struck through with who deleted them and when, and edited ones keep their history.
+- Searchable inbox switcher: several inboxes at once, grouped by client and type with each network's icon, renaming for admins, and a client column in the admin inbox list.
+- Readable status icon on the conversation's status button.
 
 #### Kuraka
 
 - Add **Comments, reviews and Bluesky** to the domain page: connect accounts of every network but X and Pinterest, reconnect them, and give each account one inbox per type (comments, Google reviews, Bluesky messages).
+- Rename social inboxes from the domain page, in the panel and in the helpdesk.
 - Let the superadmin choose in **Integrations > Rizamo** which tenants can connect new accounts, which Rizamo bills. All are off after the update.
 - Deliver threads to social inboxes with signed webhooks, relay replies and moderation to Rizamo, and fetch events the webhook missed every 15 minutes.
 
