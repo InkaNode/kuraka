@@ -1,0 +1,1877 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kuraka <kuraka@localhost>
+Date: Mon, 14 Dec 2026 20:48:07 -0500
+Subject: [PATCH] feat(inboxes): social inboxes for Rizamo comments, reviews
+ and messages
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Kuraka-Severity: required
+Kuraka-Missing-En: Comments, Google reviews and Bluesky messages from Rizamo do not reach the helpdesk.
+Kuraka-Missing-Es: Los comentarios, las reseñas de Google y los mensajes de Bluesky de Rizamo no llegan al helpdesk.
+Kuraka-Adds-En: Agents answer comments, Google reviews and Bluesky messages from the helpdesk, and hide, like or delete comments on the network.
+Kuraka-Adds-Es: Los agentes responden comentarios, reseñas de Google y mensajes de Bluesky desde el helpdesk, y ocultan, dan me gusta o eliminan comentarios en la red.
+---
+ cmd/handlers.go                               |   4 +
+ cmd/inboxes.go                                |  47 ++
+ cmd/init.go                                   |  16 +
+ cmd/main.go                                   |   1 +
+ cmd/social_webhook.go                         | 479 ++++++++++++++++++
+ frontend/apps/main/src/api/index.js           |   5 +
+ .../apps/main/src/constants/channelIcons.js   |   5 +-
+ .../src/features/conversation/ReplyBox.vue    |  13 +
+ .../conversation/message/MessageBubble.vue    |  97 +++-
+ .../conversation/message/MessageList.vue      |   2 +
+ .../conversation/social/SocialThreadCard.vue  | 111 ++++
+ .../conversation/social/socialThread.js       |  52 ++
+ .../conversation/social/socialThread.test.js  |  21 +
+ .../main/src/views/admin/inbox/EditInbox.vue  |   1 +
+ .../main/src/views/admin/inbox/InboxList.vue  |   3 +-
+ i18n/en-US.json                               |  33 ++
+ i18n/es-ES.json                               |  33 ++
+ internal/conversation/message.go              |   7 +-
+ internal/conversation/social.go               |  71 +++
+ internal/inbox/channel/social/social.go       | 309 +++++++++++
+ internal/inbox/channel/social/social_test.go  | 103 ++++
+ internal/inbox/inbox.go                       |  10 +-
+ internal/inbox/models/models.go               |   4 +-
+ internal/kuraka/migrate.go                    |  15 +-
+ schema.sql                                    |   2 +-
+ 25 files changed, 1430 insertions(+), 14 deletions(-)
+ create mode 100644 cmd/social_webhook.go
+ create mode 100644 frontend/apps/main/src/features/conversation/social/SocialThreadCard.vue
+ create mode 100644 frontend/apps/main/src/features/conversation/social/socialThread.js
+ create mode 100644 frontend/apps/main/src/features/conversation/social/socialThread.test.js
+ create mode 100644 internal/conversation/social.go
+ create mode 100644 internal/inbox/channel/social/social.go
+ create mode 100644 internal/inbox/channel/social/social_test.go
+
+diff --git a/cmd/handlers.go b/cmd/handlers.go
+index bc16c4c9..1a0fba2d 100644
+--- a/cmd/handlers.go
++++ b/cmd/handlers.go
+@@ -412,6 +412,10 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
+ 	// Kuraka: Messenger and Instagram.
+ 	g.GET("/webhooks/meta/{inbox_id}", rateLimit(handleMetaWebhookVerify, "public"))
+ 	g.POST("/webhooks/meta/{inbox_id}", handleMetaWebhookEvent)
++	// Kuraka: comments, reviews and Bluesky messages through Rizamo.
++	g.POST("/webhooks/social/{inbox_id}", handleSocialWebhook)
++	g.GET("/api/v1/conversations/{uuid}/social", perm(handleGetSocialThread, "conversations:read"))
++	g.POST("/api/v1/conversations/{cuuid}/messages/{uuid}/social", perm(handleSocialMessageAction, "messages:write"))
+ 
+ 	g.GET("/api/v1/whatsapp/contacts/{contact_id}/open-conversation", perm(handleGetWhatsAppOpenConversation, "conversations:read"))
+ 
+diff --git a/cmd/inboxes.go b/cmd/inboxes.go
+index a123f1a6..85bb8912 100644
+--- a/cmd/inboxes.go
++++ b/cmd/inboxes.go
+@@ -19,6 +19,7 @@ import (
+ 	"github.com/abhinavxd/libredesk/internal/inbox/channel/email/oauth"
+ 	"github.com/abhinavxd/libredesk/internal/inbox/channel/livechat"
+ 	metaChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/meta"
++	socialChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/social"
+ 	whatsappChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/whatsapp"
+ 	imodels "github.com/abhinavxd/libredesk/internal/inbox/models"
+ 	"github.com/abhinavxd/libredesk/internal/stringutil"
+@@ -217,6 +218,21 @@ func handleCreateInbox(r *fastglue.Request) error {
+ 		return sendErrorEnvelope(r, err)
+ 	}
+ 
++	// Kuraka retries a social inbox it may have made already: the same
++	// provision id answers with that inbox, unchanged.
++	if inbox.Channel == socialChannel.ChannelSocial {
++		existing, err := socialInboxByProvision(app, inbox.Config)
++		if err != nil {
++			return sendErrorEnvelope(r, err)
++		}
++		if existing.ID != 0 {
++			if err := existing.ClearPasswords(); err != nil {
++				return sendErrorEnvelope(r, err)
++			}
++			return r.SendEnvelope(existing)
++		}
++	}
++
+ 	createdInbox, err := app.inbox.Create(inbox)
+ 	if err != nil {
+ 		return sendErrorEnvelope(r, err)
+@@ -587,6 +603,17 @@ func validateInbox(app *App, inbox imodels.Inbox, isUpdate bool) error {
+ 		}
+ 	}
+ 
++	if inbox.Channel == socialChannel.ChannelSocial {
++		var cfg socialChannel.Config
++		if err := json.Unmarshal(inbox.Config, &cfg); err != nil {
++			return envelope.NewError(envelope.InputError, app.i18n.T("validation.invalidValue"), nil)
++		}
++		// On edit secrets arrive masked and the config merge restores them.
++		if err := cfg.Validate(!isUpdate); err != nil {
++			return envelope.NewError(envelope.InputError, app.i18n.T("validation.invalid")+": "+err.Error(), nil)
++		}
++	}
++
+ 	if metaChannel.IsMeta(inbox.Channel) {
+ 		var cfg metaChannel.Config
+ 		if err := json.Unmarshal(inbox.Config, &cfg); err != nil {
+@@ -928,3 +955,23 @@ func trimEmailConfig(cfg *imodels.Config) {
+ 		cfg.OAuth.TenantID = strings.TrimSpace(cfg.OAuth.TenantID)
+ 	}
+ }
++
++// socialInboxByProvision returns the social inbox made with config's
++// provision_id; a zero ID when there is none.
++func socialInboxByProvision(app *App, config json.RawMessage) (imodels.Inbox, error) {
++	var want socialChannel.Config
++	if err := json.Unmarshal(config, &want); err != nil || want.ProvisionID == "" {
++		return imodels.Inbox{}, nil
++	}
++	inboxes, err := app.inbox.GetAll()
++	if err != nil {
++		return imodels.Inbox{}, err
++	}
++	for _, rec := range inboxes {
++		var cfg socialChannel.Config
++		if rec.Channel == socialChannel.ChannelSocial && json.Unmarshal(rec.Config, &cfg) == nil && cfg.ProvisionID == want.ProvisionID {
++			return rec, nil
++		}
++	}
++	return imodels.Inbox{}, nil
++}
+diff --git a/cmd/init.go b/cmd/init.go
+index 9cd56cd3..f4d7b2a8 100644
+--- a/cmd/init.go
++++ b/cmd/init.go
+@@ -35,6 +35,7 @@ import (
+ 	"github.com/abhinavxd/libredesk/internal/inbox/channel/livechat"
+ 	"github.com/abhinavxd/libredesk/internal/inbox/channel/livechat/proactive"
+ 	metaChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/meta"
++	socialChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/social"
+ 	whatsappChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/whatsapp"
+ 	imodels "github.com/abhinavxd/libredesk/internal/inbox/models"
+ 	"github.com/abhinavxd/libredesk/internal/macro"
+@@ -845,6 +846,16 @@ func makeInboxInitializer(mgr *inbox.Manager, signAvatarURL func(*null.String),
+ 			return initLiveChatInbox(inboxR, msgStore, usrStore, signAvatarURL)
+ 		case inbox.ChannelWhatsApp:
+ 			return initWhatsAppInbox(inboxR, msgStore, waClient, sourceUpdater)
++		case inbox.ChannelSocial:
++			var cfg socialChannel.Config
++			if err := json.Unmarshal(inboxR.Config, &cfg); err != nil {
++				return nil, fmt.Errorf("unmarshalling social config for inbox %q: %w", inboxR.Name, err)
++			}
++			inb, err := socialChannel.New(inboxR.ID, inboxR.Name, cfg, sourceUpdater, initLogger("social_inbox"))
++			if err != nil {
++				return nil, err
++			}
++			return inb, nil
+ 		case inbox.ChannelMessenger, inbox.ChannelInstagram:
+ 			var cfg metaChannel.Config
+ 			if err := json.Unmarshal(inboxR.Config, &cfg); err != nil {
+@@ -894,6 +905,11 @@ func initMetaAPIURL() {
+ 	}
+ }
+ 
++// initSocialRelayURL points social inboxes at Kuraka's relay.
++func initSocialRelayURL() {
++	socialChannel.RelayURL = strings.TrimRight(strings.TrimSpace(ko.String("social.relay_url")), "/")
++}
++
+ // initWhatsAppClient constructs the shared Meta Graph API client.
+ func initWhatsAppClient() *whatsappapi.Client {
+ 	client := whatsappapi.New(initLogger("whatsapp_client"))
+diff --git a/cmd/main.go b/cmd/main.go
+index 5d9bd051..e4c3cbf9 100644
+--- a/cmd/main.go
++++ b/cmd/main.go
+@@ -296,6 +296,7 @@ func main() {
+ 	conversation.SetTeamAssignedHook(autoassigner.Notify)
+ 
+ 	initMetaAPIURL()
++	initSocialRelayURL()
+ 	waClient := initWhatsAppClient()
+ 	waTemplates := initWhatsAppTemplates(db, i18n, waClient, inbox)
+ 	conversation.SetWhatsAppTemplateStore(waTemplates)
+diff --git a/cmd/social_webhook.go b/cmd/social_webhook.go
+new file mode 100644
+index 00000000..4962ac01
+--- /dev/null
++++ b/cmd/social_webhook.go
+@@ -0,0 +1,479 @@
++package main
++
++import (
++	"cmp"
++	"context"
++	"database/sql"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"slices"
++	"strconv"
++	"strings"
++	"sync"
++	"time"
++
++	amodels "github.com/abhinavxd/libredesk/internal/auth/models"
++	cconv "github.com/abhinavxd/libredesk/internal/conversation"
++	cmodels "github.com/abhinavxd/libredesk/internal/conversation/models"
++	"github.com/abhinavxd/libredesk/internal/envelope"
++	socialChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/social"
++	imodels "github.com/abhinavxd/libredesk/internal/inbox/models"
++	umodels "github.com/abhinavxd/libredesk/internal/user/models"
++	"github.com/valyala/fasthttp"
++	"github.com/volatiletech/null/v9"
++	"github.com/zerodha/fastglue"
++)
++
++const maxSocialBody = 1 << 20
++
++// socialEnvelope is what Kuraka posts to /webhooks/social/{inbox_id}: the
++// current state of a thread and of the messages it carries.
++type socialEnvelope struct {
++	Provider  string `json:"provider"`
++	AccountID string `json:"account_id"`
++	Network   string `json:"network"`
++	Kind      string `json:"kind"`
++	Thread    struct {
++		ID                string                `json:"id"`
++		RootMessageID     string                `json:"root_message_id"`
++		PostID            *string               `json:"post_id"`
++		NetworkPostID     *string               `json:"network_post_id"`
++		ReplyWindowEndsAt *string               `json:"reply_window_ends_at"`
++		Contact           *socialChannel.Person `json:"contact"`
++		Post              json.RawMessage       `json:"post"`
++		Review            json.RawMessage       `json:"review"`
++		Deleted           bool                  `json:"deleted"`
++	} `json:"thread"`
++	Messages []socialChannel.Message `json:"messages"`
++}
++
++// socialLocks serializes the deliveries of one thread, so it gets one conversation.
++var socialLocks sync.Map
++
++func lockSocialThread(inboxID int, threadID string) func() {
++	v, _ := socialLocks.LoadOrStore(strconv.Itoa(inboxID)+":"+threadID, &sync.Mutex{})
++	mu := v.(*sync.Mutex)
++	mu.Lock()
++	return mu.Unlock
++}
++
++func socialInbox(app *App, inboxID int) (imodels.Inbox, socialChannel.Config, error) {
++	rec, err := app.inbox.GetDBRecord(inboxID)
++	if err != nil {
++		return rec, socialChannel.Config{}, err
++	}
++	if rec.Channel != socialChannel.ChannelSocial {
++		return rec, socialChannel.Config{}, fmt.Errorf("inbox %d is not a social inbox", inboxID)
++	}
++	var cfg socialChannel.Config
++	if err := json.Unmarshal(rec.Config, &cfg); err != nil {
++		return rec, cfg, fmt.Errorf("decoding social inbox config: %w", err)
++	}
++	return rec, cfg, nil
++}
++
++// handleSocialWebhook stores a signed delivery from Kuraka and answers 2xx only
++// once everything in it is stored.
++func handleSocialWebhook(r *fastglue.Request) error {
++	app := r.Context.(*App)
++	unauthorized := func() error {
++		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "invalid signature", nil, envelope.PermissionError)
++	}
++	inboxID, err := inboxIDFromPath(r)
++	if err != nil {
++		return unauthorized()
++	}
++	body := r.RequestCtx.PostBody()
++	if len(body) > maxSocialBody {
++		return r.SendErrorEnvelope(fasthttp.StatusRequestEntityTooLarge, "body too large", nil, envelope.InputError)
++	}
++	rec, cfg, err := socialInbox(app, inboxID)
++	header := func(name string) string { return string(r.RequestCtx.Request.Header.Peek(name)) }
++	if err != nil || !rec.Enabled || !cfg.Verify(header("X-Kuraka-Timestamp"), header("X-Kuraka-Delivery"), header("X-Kuraka-Signature"), body, time.Now()) {
++		app.lo.Warn("social webhook refused", "inbox_id", inboxID)
++		return unauthorized()
++	}
++	var env socialEnvelope
++	if err := json.Unmarshal(body, &env); err != nil || env.Provider != "rizamo" || env.AccountID != cfg.AccountID ||
++		env.Network != cfg.Network || env.Kind != cfg.Kind || env.Thread.ID == "" || len(env.Thread.ID) > 200 {
++		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "envelope does not match the inbox", nil, envelope.InputError)
++	}
++	if err := ingestSocialThread(app, rec, env); err != nil {
++		app.lo.Error("error storing social delivery", "inbox_id", inboxID, "thread_id", env.Thread.ID, "error", err)
++		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "retry", nil, envelope.GeneralError)
++	}
++	return r.SendEnvelope(map[string]string{"status": "ok"})
++}
++
++// socialContent is a message's text, with what it carries named after it.
++func socialContent(m socialChannel.Message) string {
++	parts := []string{strings.TrimSpace(m.Text)}
++	for _, a := range m.Attachments {
++		parts = append(parts, "["+a.Type+"] "+a.URL)
++	}
++	content := strings.TrimSpace(strings.Join(parts, "\n"))
++	if content == "" {
++		content = "[message]"
++	}
++	return content
++}
++
++func ingestSocialThread(app *App, rec imodels.Inbox, env socialEnvelope) error {
++	defer lockSocialThread(rec.ID, env.Thread.ID)()
++	system, err := app.user.GetSystemUser()
++	if err != nil {
++		return fmt.Errorf("getting system user: %w", err)
++	}
++	var conv struct {
++		ID   int             `db:"conversation_id"`
++		UUID string          `db:"uuid"`
++		Data json.RawMessage `db:"data"`
++	}
++	err = app.db.Get(&conv, `SELECT t.conversation_id, c.uuid, t.data FROM kuraka_social_threads t
++		JOIN conversations c ON c.id = t.conversation_id WHERE t.inbox_id = $1 AND t.thread_id = $2`, rec.ID, env.Thread.ID)
++	isNew := false
++	switch {
++	case errors.Is(err, sql.ErrNoRows):
++		if !hasLiveMessage(env.Messages) {
++			return nil // nothing to show yet, or a thread gone before it was seen
++		}
++		name := ""
++		if c := env.Thread.Contact; c != nil {
++			name = strings.TrimSpace(c.Name)
++			if name == "" {
++				name = strings.TrimSpace(c.Handle)
++			}
++		}
++		for _, m := range env.Messages {
++			if name == "" && m.Direction == "in" {
++				name = strings.TrimSpace(m.Author.Name)
++			}
++		}
++		if name == "" {
++			name = whatsAppDefaultContactName
++		}
++		first, last := splitName(name)
++		// A contact per thread: people are never merged by name or handle.
++		contactID, err := app.user.UpsertContactByChannelIdentity(rec.Channel, fmt.Sprintf("%d:%s", rec.ID, env.Thread.ID),
++			&umodels.User{Type: umodels.UserTypeContact, FirstName: first, LastName: last})
++		if err != nil {
++			return fmt.Errorf("resolving contact: %w", err)
++		}
++		contact, err := app.user.GetContactOrVisitor(contactID, "")
++		if err != nil {
++			return fmt.Errorf("checking contact: %w", err)
++		}
++		if !contact.Enabled {
++			return nil
++		}
++		conv.ID, conv.UUID, err = app.conversation.CreateConversation(contactID, rec.ID, socialContent(env.Messages[0]), time.Now(), "", false, nil, nil, 0, 0)
++		if err != nil {
++			return fmt.Errorf("creating conversation: %w", err)
++		}
++		if _, err := app.db.Exec(`INSERT INTO kuraka_social_threads (inbox_id, thread_id, conversation_id) VALUES ($1, $2, $3)`,
++			rec.ID, env.Thread.ID, conv.ID); err != nil {
++			return fmt.Errorf("linking thread: %w", err)
++		}
++		conv.Data, isNew = json.RawMessage(`{}`), true
++	case err != nil:
++		return fmt.Errorf("looking up thread: %w", err)
++	}
++
++	// The thread's state, keeping the post a delivery without it does not bring.
++	var old map[string]json.RawMessage
++	_ = json.Unmarshal(conv.Data, &old)
++	post := env.Thread.Post
++	if len(post) == 0 || string(post) == "null" {
++		post = old["post"]
++	}
++	data, err := json.Marshal(map[string]any{"root_message_id": env.Thread.RootMessageID, "post_id": env.Thread.PostID,
++		"network_post_id": env.Thread.NetworkPostID, "reply_window_ends_at": env.Thread.ReplyWindowEndsAt,
++		"contact": env.Thread.Contact, "post": post, "review": env.Thread.Review})
++	if err != nil {
++		return err
++	}
++	if _, err := app.db.Exec(`UPDATE kuraka_social_threads SET data = $3, deleted = deleted OR $4, updated_at = NOW()
++		WHERE inbox_id = $1 AND thread_id = $2`, rec.ID, env.Thread.ID, data, env.Thread.Deleted); err != nil {
++		return fmt.Errorf("updating thread: %w", err)
++	}
++
++	contactID := 0
++	if err := app.db.Get(&contactID, `SELECT contact_id FROM conversations WHERE id = $1`, conv.ID); err != nil {
++		return fmt.Errorf("reading conversation contact: %w", err)
++	}
++	// Stored in the order they were written, which is the order agents see.
++	slices.SortStableFunc(env.Messages, func(a, b socialChannel.Message) int {
++		ta, _ := time.Parse(time.RFC3339, a.At)
++		tb, _ := time.Parse(time.RFC3339, b.At)
++		return ta.Compare(tb)
++	})
++	newIncoming := false
++	for _, m := range env.Messages {
++		if m.ID == "" || len(m.ID) > 200 {
++			continue
++		}
++		meta, err := json.Marshal(m.Meta())
++		if err != nil {
++			return err
++		}
++		content := socialContent(m)
++		status := cmodels.MessageStatusSent
++		if m.Status == "failed" {
++			status = cmodels.MessageStatusFailed
++		}
++		if m.Direction == "out" {
++			// The relay answers a reply while Rizamo may already announce it:
++			// a recent agent reply with the same text and no id yet is that one.
++			if _, err := app.db.Exec(`UPDATE conversation_messages SET source_id = $1 WHERE id = (
++				SELECT id FROM conversation_messages WHERE (conversation_id = $2 OR reply_conversation_id = $2)
++				AND type = 'outgoing' AND sender_type = 'agent' AND NOT private AND source_id IS NULL
++				AND btrim(COALESCE(text_content, '')) = btrim($3) AND created_at > NOW() - INTERVAL '15 minutes'
++				ORDER BY id DESC LIMIT 1)
++				AND NOT EXISTS (SELECT 1 FROM conversation_messages WHERE source_id = $1 AND (conversation_id = $2 OR reply_conversation_id = $2))`,
++				m.ID, conv.ID, m.Text); err != nil {
++				return fmt.Errorf("matching reply: %w", err)
++			}
++		}
++		var existing struct {
++			UUID    string `db:"uuid"`
++			Type    string `db:"type"`
++			Content string `db:"content"`
++			Status  string `db:"status"`
++			Meta    string `db:"meta"`
++		}
++		err = app.db.Get(&existing, `SELECT uuid, type, content, status, COALESCE(meta, '{}'::jsonb)::text AS meta FROM conversation_messages
++			WHERE source_id = $1 AND (conversation_id = $2 OR reply_conversation_id = $2) ORDER BY id LIMIT 1`, m.ID, conv.ID)
++		if err == nil {
++			if existing.Type != cmodels.MessageOutgoing {
++				status = existing.Status
++			} else {
++				// A reply keeps what the agent wrote; the network has it as text.
++				content = existing.Content
++			}
++			var updated string
++			if err := app.db.Get(&updated, `UPDATE conversation_messages SET content = $2,
++				text_content = CASE WHEN content IS DISTINCT FROM $2 THEN $2 ELSE text_content END,
++				meta = COALESCE(meta, '{}'::jsonb) || $3::jsonb, status = $4::message_status, updated_at = NOW()
++				WHERE uuid = $1 RETURNING meta::text`, existing.UUID, content, meta, status); err != nil {
++				return fmt.Errorf("updating message: %w", err)
++			}
++			if updated != existing.Meta || content != existing.Content || status != existing.Status {
++				change := map[string]any{"meta": json.RawMessage(updated), "status": status}
++				if content != existing.Content {
++					change["content"], change["text_content"] = content, content
++				}
++				broadcastSocialUpdate(app, conv.ID, existing.UUID, change)
++			}
++			continue
++		}
++		if !errors.Is(err, sql.ErrNoRows) {
++			return fmt.Errorf("looking up message: %w", err)
++		}
++		if m.Deleted {
++			continue
++		}
++		msg := cmodels.Message{
++			Channel:          rec.Channel,
++			ConversationID:   conv.ID,
++			ConversationUUID: conv.UUID,
++			InboxID:          rec.ID,
++			Content:          content,
++			ContentType:      cmodels.ContentTypeText,
++			SourceID:         null.StringFrom(m.ID),
++			Meta:             meta,
++		}
++		if m.Direction == "in" {
++			msg.SenderID, msg.SenderType, msg.Type, msg.Status = contactID, cmodels.SenderTypeContact, cmodels.MessageIncoming, cmodels.MessageStatusReceived
++			at := time.Now()
++			if t, err := time.Parse(time.RFC3339, m.At); err == nil {
++				at = t
++			}
++			if _, err := app.conversation.ProcessIncomingWhatsAppMessage(msg, isNew && !newIncoming, at); err != nil {
++				return fmt.Errorf("storing message: %w", err)
++			}
++			newIncoming = true
++			continue
++		}
++		// The account's own reply, sent from Rizamo or the network's app.
++		msg.SenderID, msg.SenderType, msg.Type, msg.Status = system.ID, cmodels.SenderTypeAgent, cmodels.MessageOutgoing, status
++		if err := app.conversation.InsertMessage(&msg); err != nil {
++			return fmt.Errorf("storing reply: %w", err)
++		}
++	}
++	// Incoming messages reopen the conversation through the message hooks. A
++	// thread where only the account wrote has nothing to answer.
++	if isNew && !newIncoming {
++		if err := app.conversation.UpdateConversationStatus(conv.UUID, 0, cmodels.StatusResolved, "", system); err != nil {
++			return err
++		}
++	}
++	return nil
++}
++
++// broadcastSocialUpdate updates a message where agents see it: in the
++// conversation its own was merged into, if it was.
++func broadcastSocialUpdate(app *App, conversationID int, messageUUID string, data map[string]any) {
++	uuid, err := app.conversation.ActivityConversationUUID(conversationID)
++	if err != nil {
++		app.lo.Error("error resolving conversation for social update", "conversation_id", conversationID, "error", err)
++		return
++	}
++	app.conversation.BroadcastMessageUpdate(uuid, messageUUID, data)
++}
++
++// hasLiveMessage reports whether a delivery holds a message to show.
++func hasLiveMessage(messages []socialChannel.Message) bool {
++	for _, m := range messages {
++		if !m.Deleted && m.ID != "" {
++			return true
++		}
++	}
++	return false
++}
++
++type socialChannelThread struct {
++	ID      string
++	Data    json.RawMessage
++	Deleted bool
++}
++
++// socialThreadOf returns a stored conversation's thread and its inbox.
++func socialThreadOf(app *App, thread func() (cconv.SocialThread, error)) (*socialChannel.Social, socialChannelThread, error) {
++	notFound := envelope.NewError(envelope.NotFoundError, app.i18n.T("kuraka.socialNoThread"), nil)
++	t, err := thread()
++	if errors.Is(err, sql.ErrNoRows) {
++		return nil, socialChannelThread{}, notFound
++	}
++	if err != nil {
++		return nil, socialChannelThread{}, err
++	}
++	inb, err := app.inbox.Get(t.InboxID)
++	if err != nil {
++		return nil, socialChannelThread{}, notFound
++	}
++	ch, ok := inb.(*socialChannel.Social)
++	if !ok {
++		return nil, socialChannelThread{}, notFound
++	}
++	return ch, socialChannelThread{ID: t.ThreadID, Data: t.Data, Deleted: t.Deleted}, nil
++}
++
++// socialAccess returns the conversation an agent opened, if they may.
++func socialAccess(r *fastglue.Request, uuid string) (*cmodels.Conversation, error) {
++	app := r.Context.(*App)
++	auser := r.RequestCtx.UserValue("user").(amodels.User)
++	user, err := app.user.GetAgentCachedOrLoad(auser.ID)
++	if err != nil {
++		return nil, err
++	}
++	return enforceConversationAccess(app, uuid, user)
++}
++
++// handleGetSocialThread gives the conversation view the thread its replies
++// go to (after a merge, the chosen route's), and what an agent may do on it.
++func handleGetSocialThread(r *fastglue.Request) error {
++	app := r.Context.(*App)
++	conv, err := socialAccess(r, r.RequestCtx.UserValue("uuid").(string))
++	if err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++	route := cmp.Or(conv.ReplyConversationUUID, conv.UUID)
++	ch, thread, err := socialThreadOf(app, func() (cconv.SocialThread, error) { return app.conversation.GetSocialThreadByUUID(route) })
++	if err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++	cfg := ch.Config()
++	comment := cfg.Kind == "comment" && !thread.Deleted
++	return r.SendEnvelope(map[string]any{"network": cfg.Network, "kind": cfg.Kind, "account_name": cfg.AccountName,
++		"account_handle": cfg.AccountHandle, "text_limit": socialChannel.TextLimits[cfg.Network], "thread": thread.Data,
++		"deleted": thread.Deleted, "actions": map[string]bool{"hide": comment, "like": comment, "delete": comment}})
++}
++
++// handleSocialMessageAction hides, likes or deletes a message on its network.
++func handleSocialMessageAction(r *fastglue.Request) error {
++	var (
++		app   = r.Context.(*App)
++		cuuid = r.RequestCtx.UserValue("cuuid").(string)
++		muuid = r.RequestCtx.UserValue("uuid").(string)
++	)
++	var in struct {
++		Action string `json:"action"`
++	}
++	if err := r.Decode(&in, "json"); err != nil {
++		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("errors.parsingRequest"), nil, envelope.InputError)
++	}
++	conv, err := socialAccess(r, cuuid)
++	if err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++	msg, err := app.conversation.GetMessage(muuid)
++	if err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++	// The message is the opened conversation's, or one merged into it.
++	var shown bool
++	if err := app.db.Get(&shown, `SELECT EXISTS (SELECT 1 FROM conversations WHERE id = $1 AND (id = $2 OR merged_into_id = $2))`,
++		msg.ConversationID, conv.ID); err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++	var meta struct {
++		Social struct {
++			Deleted bool `json:"deleted"`
++		} `json:"social"`
++	}
++	_ = json.Unmarshal(msg.Meta, &meta)
++	if !shown || !msg.SourceID.Valid || msg.SourceID.String == "" || meta.Social.Deleted {
++		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("globals.messages.badRequest"), nil, envelope.InputError)
++	}
++	ch, thread, err := socialThreadOf(app, func() (cconv.SocialThread, error) { return app.conversation.GetSocialThread(msg.ConversationID) })
++	if err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++	if ch.Config().Kind != "comment" || thread.Deleted {
++		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("kuraka.socialActionUnavailable"), nil, envelope.InputError)
++	}
++	ctx, cancel := context.WithTimeout(r.RequestCtx, 30*time.Second)
++	defer cancel()
++	var patch map[string]any
++	switch in.Action {
++	case "hide", "unhide":
++		var m socialChannel.Message
++		if m, err = ch.SetHidden(ctx, thread.ID, msg.SourceID.String, in.Action == "hide"); err == nil {
++			patch = map[string]any{"hidden": m.Hidden}
++		}
++	case "like", "unlike":
++		var m socialChannel.Message
++		if m, err = ch.SetLiked(ctx, thread.ID, msg.SourceID.String, in.Action == "like", msg.UUID+":"+in.Action); err == nil {
++			patch = map[string]any{"liked": m.Liked}
++		}
++	case "delete":
++		var threadDeleted bool
++		if threadDeleted, err = ch.Delete(ctx, thread.ID, msg.SourceID.String); err == nil {
++			patch = map[string]any{"deleted": true}
++			if threadDeleted {
++				if _, err := app.db.Exec(`UPDATE kuraka_social_threads SET deleted = true, updated_at = NOW() WHERE conversation_id = $1`, msg.ConversationID); err != nil {
++					app.lo.Error("error marking social thread deleted", "conversation_id", msg.ConversationID, "error", err)
++				}
++			}
++		}
++	default:
++		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("globals.messages.badRequest"), nil, envelope.InputError)
++	}
++	if err != nil {
++		app.lo.Warn("social action failed", "conversation_uuid", cuuid, "action", in.Action, "error", err)
++		var re *socialChannel.RelayError
++		if errors.As(err, &re) && re.Status >= 400 && re.Status < 500 && re.Status != 401 && re.Message != "" {
++			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, re.Message, nil, envelope.InputError)
++		}
++		return r.SendErrorEnvelope(fasthttp.StatusBadGateway, app.i18n.T("kuraka.socialActionFailed"), nil, envelope.GeneralError)
++	}
++	raw, _ := json.Marshal(map[string]any{"social": patch})
++	var updated string
++	if err := app.db.Get(&updated, `UPDATE conversation_messages SET meta = jsonb_set(COALESCE(meta, '{}'::jsonb), '{social}',
++		COALESCE(meta->'social', '{}'::jsonb) || ($2::jsonb->'social')), updated_at = NOW() WHERE uuid = $1 RETURNING meta::text`, msg.UUID, raw); err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++	broadcastSocialUpdate(app, msg.ConversationID, msg.UUID, map[string]any{"meta": json.RawMessage(updated)})
++	return r.SendEnvelope(map[string]any{"meta": json.RawMessage(updated)})
++}
+diff --git a/frontend/apps/main/src/api/index.js b/frontend/apps/main/src/api/index.js
+index 98e93190..2fec02c0 100644
+--- a/frontend/apps/main/src/api/index.js
++++ b/frontend/apps/main/src/api/index.js
+@@ -341,6 +341,9 @@ const updateAssigneeLastSeen = (uuid, messageUUID) => http.put(`/api/v1/conversa
+ const markConversationAsUnread = (uuid) => http.put(`/api/v1/conversations/${uuid}/mark-unread`)
+ const getConversationMessage = (cuuid, uuid) =>
+   http.get(`/api/v1/conversations/${cuuid}/messages/${uuid}`)
++const getSocialThread = (uuid) => http.get(`/api/v1/conversations/${uuid}/social`)
++const socialMessageAction = (cuuid, uuid, action) =>
++  http.post(`/api/v1/conversations/${cuuid}/messages/${uuid}/social`, { action })
+ const retryMessage = (cuuid, uuid) =>
+   http.put(`/api/v1/conversations/${cuuid}/messages/${uuid}/retry`)
+ const deleteMessage = (cuuid, uuid) =>
+@@ -761,6 +764,8 @@ export default {
+   createConversation,
+   sendMessage,
+   retryMessage,
++  getSocialThread,
++  socialMessageAction,
+   deleteMessage,
+   createUser,
+   createInbox,
+diff --git a/frontend/apps/main/src/constants/channelIcons.js b/frontend/apps/main/src/constants/channelIcons.js
+index f46dffc2..cc745202 100644
+--- a/frontend/apps/main/src/constants/channelIcons.js
++++ b/frontend/apps/main/src/constants/channelIcons.js
+@@ -1,4 +1,4 @@
+-import { MessageSquare } from 'lucide-vue-next'
++import { MessageSquare, Share2 } from 'lucide-vue-next'
+ import WhatsAppIcon from '@main/components/icons/WhatsAppIcon.vue'
+ import MessengerIcon from '@main/components/icons/MessengerIcon.vue'
+ import InstagramIcon from '@main/components/icons/InstagramIcon.vue'
+@@ -7,5 +7,6 @@ export const CHANNEL_ICONS = {
+   livechat: MessageSquare,
+   whatsapp: WhatsAppIcon,
+   messenger: MessengerIcon,
+-  instagram: InstagramIcon
++  instagram: InstagramIcon,
++  social: Share2
+ }
+diff --git a/frontend/apps/main/src/features/conversation/ReplyBox.vue b/frontend/apps/main/src/features/conversation/ReplyBox.vue
+index 527f2695..55d605d6 100644
+--- a/frontend/apps/main/src/features/conversation/ReplyBox.vue
++++ b/frontend/apps/main/src/features/conversation/ReplyBox.vue
+@@ -192,6 +192,7 @@ import { getTextFromHTML } from '@shared-ui/utils/string'
+ import { EMITTER_EVENTS } from '@main/constants/emitterEvents.js'
+ import { MACRO_CONTEXT } from '@main/constants/conversation'
+ import { WHATSAPP_CHANNEL, isWhatsAppQRInbox, isWhatsAppWindowOpen } from '@main/features/conversation/whatsappTemplate'
++import { SOCIAL_CHANNEL, socialThread, socialReplyBlock } from '@main/features/conversation/social/socialThread.js'
+ import { useUserStore } from '@main/stores/user'
+ import { useDraftManager } from '@main/composables/useDraftManager'
+ import api from '@main/api'
+@@ -545,6 +546,18 @@ const processSend = async (
+     }
+   }
+ 
++  if (!isPrivate && conversationStore.replyChannel === SOCIAL_CHANNEL) {
++    const thread = socialThread(conversationStore.current?.uuid)
++    const block = socialReplyBlock(thread, textContent.value || '')
++    if (block || mediaFiles.value.length) {
++      emitter.emit(EMITTER_EVENTS.SHOW_TOAST, {
++        variant: 'destructive',
++        description: t(block || 'kuraka.socialNoFiles', { limit: thread?.text_limit })
++      })
++      return
++    }
++  }
++
+   if (!isPrivate && conversationStore.replyChannel === 'email' && !conversationStore.replyRerouted) {
+     // Require at least one recipient in `to`.
+     if (!to.value.trim()) {
+diff --git a/frontend/apps/main/src/features/conversation/message/MessageBubble.vue b/frontend/apps/main/src/features/conversation/message/MessageBubble.vue
+index e1e65df6..38b0c065 100644
+--- a/frontend/apps/main/src/features/conversation/message/MessageBubble.vue
++++ b/frontend/apps/main/src/features/conversation/message/MessageBubble.vue
+@@ -52,7 +52,42 @@
+         >
+           {{ sourceLabel }}
+         </span>
++        <span
++          v-for="badge in socialBadges"
++          :key="badge"
++          class="rounded border border-border px-1.5 text-[11px] leading-4 text-muted-foreground"
++        >
++          {{ t(badge) }}
++        </span>
+         <div class="ml-auto flex items-center gap-1">
++          <!-- Kuraka: moderation of a social comment on its network. -->
++          <div
++            v-if="socialActions.length"
++            class="flex-shrink-0 transition-opacity duration-200 can-hover:opacity-0 can-hover:group-hover:opacity-100 focus-within:!opacity-100"
++          >
++            <DropdownMenu>
++              <DropdownMenuTrigger as-child>
++                <Button
++                  variant="ghost"
++                  class="w-8 h-8 p-0 text-muted-foreground"
++                  :disabled="socialBusy"
++                  :aria-label="t('kuraka.socialActions')"
++                >
++                  <MoreHorizontal class="w-4 h-4" />
++                </Button>
++              </DropdownMenuTrigger>
++              <DropdownMenuContent align="end">
++                <DropdownMenuItem
++                  v-for="action in socialActions"
++                  :key="action"
++                  :class="action === 'delete' ? 'text-destructive focus:text-destructive' : ''"
++                  @click="action === 'delete' ? (socialDeleteOpen = true) : runSocialAction(action)"
++                >
++                  {{ t(`kuraka.socialAction_${action}`) }}
++                </DropdownMenuItem>
++              </DropdownMenuContent>
++            </DropdownMenu>
++          </div>
+           <!-- Delete note menu (private notes, appears on hover) -->
+           <div
+             v-if="canDeleteNote"
+@@ -92,7 +127,7 @@
+         :class="bubbleClasses"
+       >
+         <div v-if="isDeleted" class="text-sm italic text-muted-foreground">
+-          {{ message.content }}
++          {{ socialMeta?.deleted ? t('kuraka.socialDeletedText') : message.content }}
+         </div>
+         <template v-else>
+           <!-- Message Envelope -->
+@@ -258,6 +293,19 @@
+       </AlertDialogFooter>
+     </AlertDialogContent>
+   </AlertDialog>
++
++  <AlertDialog :open="socialDeleteOpen" @update:open="socialDeleteOpen = $event">
++    <AlertDialogContent>
++      <AlertDialogHeader>
++        <AlertDialogTitle>{{ t('kuraka.socialDeleteTitle') }}</AlertDialogTitle>
++        <AlertDialogDescription>{{ t('kuraka.socialDeleteConfirmation') }}</AlertDialogDescription>
++      </AlertDialogHeader>
++      <AlertDialogFooter>
++        <AlertDialogCancel>{{ t('globals.messages.cancel') }}</AlertDialogCancel>
++        <AlertDialogAction variant="destructive" @click="runSocialAction('delete')">{{ t('globals.messages.delete') }}</AlertDialogAction>
++      </AlertDialogFooter>
++    </AlertDialogContent>
++  </AlertDialog>
+ </template>
+ 
+ <script setup>
+@@ -311,6 +359,10 @@ import { containsQuoteMarkers } from '@shared-ui/utils/quotedContent.js'
+ import { getMessageDeliveryStatus } from './messageDeliveryStatus.js'
+ import { messageSourceLabel } from '@main/features/conversation/merge/mergeLabels.js'
+ import { delayedLoading } from '@main/utils/delayed-loading'
++import { socialThread, loadSocialThread } from '@main/features/conversation/social/socialThread.js'
++import { useEmitter } from '@main/composables/useEmitter'
++import { EMITTER_EVENTS } from '@main/constants/emitterEvents'
++import { handleHTTPError } from '@shared-ui/utils/http.js'
+ 
+ const extendedCssProperties = [...allowedCssProperties, 'transform', 'transform-origin']
+ // The sanitizer has no strikethrough tag, so these are rewritten to a styled span it keeps.
+@@ -365,6 +417,43 @@ const userStore = useUserStore()
+ 
+ const alertOpen = ref(false)
+ 
++// Kuraka: a social message's state on its network, and what an agent may do to it.
++const emitter = useEmitter()
++const socialMeta = computed(() => props.message.meta?.social || null)
++const socialBadges = computed(() => {
++  const s = socialMeta.value
++  if (!s) return []
++  if (s.deleted) return []
++  return [s.hidden && 'kuraka.socialHiddenBadge', s.liked && 'kuraka.socialLikedBadge'].filter(Boolean)
++})
++const socialActions = computed(() => {
++  const s = socialMeta.value
++  const allowed = socialThread(convStore.current?.uuid)?.actions
++  if (!s?.id || s.deleted || !allowed || props.message.private) return []
++  const actions = []
++  if (s.direction === 'in' && allowed.hide) actions.push(s.hidden ? 'unhide' : 'hide')
++  if (s.direction === 'in' && allowed.like) actions.push(s.liked ? 'unlike' : 'like')
++  if (allowed.delete) actions.push('delete')
++  return actions
++})
++const socialBusy = ref(false)
++const socialDeleteOpen = ref(false)
++const runSocialAction = async (action) => {
++  const cuuid = convStore.current?.uuid
++  if (!cuuid || socialBusy.value) return
++  socialBusy.value = true
++  socialDeleteOpen.value = false
++  try {
++    const resp = await api.socialMessageAction(cuuid, props.message.uuid, action)
++    convStore.mergeMessageUpdate({ conversation_uuid: cuuid, uuid: props.message.uuid, meta: resp.data.data.meta })
++    if (action === 'delete') loadSocialThread(cuuid)
++  } catch (err) {
++    emitter.emit(EMITTER_EVENTS.SHOW_TOAST, { variant: 'destructive', description: handleHTTPError(err).message })
++  } finally {
++    socialBusy.value = false
++  }
++}
++
+ const deleteNote = () => {
+   const conversationUUID = convStore.current?.uuid
+   if (!conversationUUID) return
+@@ -400,6 +489,10 @@ watch(
+ )
+ 
+ const getFullName = computed(() => {
++  // Kuraka: a social thread has many authors, and replies made on the network
++  // come from the system user; the network's name for them is the one to show.
++  const socialAuthor = props.message.meta?.social?.author?.name
++  if (socialAuthor && (!isOutgoing.value || isSystemUser.value)) return socialAuthor
+   const author = props.message.author ?? {}
+   const firstName = author.first_name ?? 'User'
+   const lastName = author.last_name ?? ''
+@@ -449,7 +542,7 @@ const bubbleClasses = computed(() => ({
+ }))
+ 
+ const isPrivateMessage = computed(() => isOutgoing.value && props.message.private)
+-const isDeleted = computed(() => !!props.message.meta?.deleted_at)
++const isDeleted = computed(() => !!props.message.meta?.deleted_at || !!props.message.meta?.social?.deleted)
+ const canDeleteNote = computed(
+   () =>
+     isPrivateMessage.value &&
+diff --git a/frontend/apps/main/src/features/conversation/message/MessageList.vue b/frontend/apps/main/src/features/conversation/message/MessageList.vue
+index 9bb3749c..685d12eb 100644
+--- a/frontend/apps/main/src/features/conversation/message/MessageList.vue
++++ b/frontend/apps/main/src/features/conversation/message/MessageList.vue
+@@ -2,6 +2,7 @@
+   <div class="flex flex-col relative h-full">
+     <div ref="threadEl" class="flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]" @scroll="handleScroll">
+       <div ref="contentEl" class="min-h-full px-4 pb-10 relative">
++        <SocialThreadCard v-if="!conversationStore.messages.loading" />
+         <MessagesSkeleton :count="10" v-if="conversationStore.messages.loading" />
+ 
+         <TransitionGroup
+@@ -114,6 +115,7 @@ import { useEmitter } from '@main/composables/useEmitter'
+ import { EMITTER_EVENTS } from '@main/constants/emitterEvents'
+ import { useBulkActionPermissions } from '@main/composables/useBulkActionPermissions'
+ import MessagesSkeleton from './MessagesSkeleton.vue'
++import SocialThreadCard from '@main/features/conversation/social/SocialThreadCard.vue'
+ import { TypingIndicator } from '@shared-ui/components/TypingIndicator'
+ import { useStickyScroll } from '@shared-ui/composables'
+ import { delayedLoading } from '@main/utils/delayed-loading'
+diff --git a/frontend/apps/main/src/features/conversation/social/SocialThreadCard.vue b/frontend/apps/main/src/features/conversation/social/SocialThreadCard.vue
+new file mode 100644
+index 00000000..e7650f6b
+--- /dev/null
++++ b/frontend/apps/main/src/features/conversation/social/SocialThreadCard.vue
+@@ -0,0 +1,111 @@
++<template>
++  <!-- Kuraka: what a social conversation answers, a post or a review. -->
++  <section
++    v-if="thread"
++    class="mx-auto my-4 max-w-2xl rounded-lg border border-border bg-card p-3 text-sm"
++    :aria-label="t('kuraka.socialThreadLabel')"
++  >
++    <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
++      <span class="font-medium text-foreground">{{ t(kindKey) }}</span>
++      <span>{{ networkName }}</span>
++      <span v-if="account">· {{ account }}</span>
++      <span
++        v-if="thread.deleted"
++        class="rounded border border-destructive/40 px-1.5 leading-4 text-destructive"
++      >
++        {{ t('kuraka.socialDeletedBadge') }}
++      </span>
++      <span v-else-if="windowClosed" class="rounded border border-border px-1.5 leading-4">
++        {{ t('kuraka.socialWindowClosedBadge') }}
++      </span>
++    </div>
++
++    <div v-if="review" class="mt-2 space-y-1">
++      <p v-if="review.rating" class="flex items-center gap-1" :aria-label="t('kuraka.socialRating', { rating: review.rating })">
++        <Star
++          v-for="n in 5"
++          :key="n"
++          :size="14"
++          aria-hidden="true"
++          :class="n <= review.rating ? 'fill-current text-foreground' : 'text-muted-foreground'"
++        />
++      </p>
++      <p v-if="review.location" class="text-muted-foreground">{{ review.location }}</p>
++      <p v-if="replyState" class="text-xs text-muted-foreground">{{ replyState }}</p>
++    </div>
++
++    <div v-else-if="post" class="mt-2 flex gap-3">
++      <img
++        v-if="post.thumbnail_url && showThumb"
++        :src="post.thumbnail_url"
++        alt=""
++        referrerpolicy="no-referrer"
++        loading="lazy"
++        class="size-14 shrink-0 rounded object-cover"
++        @error="showThumb = false"
++      />
++      <div class="min-w-0 space-y-1">
++        <p v-if="post.caption" class="line-clamp-3 whitespace-pre-wrap break-words">{{ post.caption }}</p>
++        <p v-else class="italic text-muted-foreground">{{ t('kuraka.socialNoCaption') }}</p>
++        <a
++          v-if="safeURL(post.url)"
++          :href="safeURL(post.url)"
++          target="_blank"
++          rel="noopener noreferrer"
++          class="inline-flex items-center gap-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
++        >
++          {{ t('kuraka.socialOpenPost') }}
++          <ExternalLink :size="12" aria-hidden="true" />
++        </a>
++      </div>
++    </div>
++
++    <p v-if="publicNote" class="mt-2 text-xs text-muted-foreground">{{ publicNote }}</p>
++  </section>
++</template>
++
++<script setup>
++import { computed, ref, watch } from 'vue'
++import { useI18n } from 'vue-i18n'
++import { ExternalLink, Star } from 'lucide-vue-next'
++import { useConversationStore } from '@main/stores/conversation'
++import { socialThread, socialWindowClosed, watchSocialThread } from './socialThread.js'
++
++const NETWORKS = {
++  instagram: 'Instagram', facebook: 'Facebook', threads: 'Threads', linkedin: 'LinkedIn', tiktok: 'TikTok',
++  youtube: 'YouTube', google: 'Google', bluesky: 'Bluesky', telegram: 'Telegram'
++}
++
++const { t } = useI18n()
++const store = useConversationStore()
++watchSocialThread(store)
++
++// After a merge the card follows the conversation replies go to.
++const thread = computed(() => store.replyChannel === 'social' ? socialThread(store.current?.uuid) : null)
++const showThumb = ref(true)
++watch(() => store.current?.uuid, () => { showThumb.value = true })
++
++const networkName = computed(() => NETWORKS[thread.value?.network] || thread.value?.network || '')
++const kindKey = computed(() => ({ review: 'kuraka.socialKindReview', dm: 'kuraka.socialKindDM' })[thread.value?.kind] || 'kuraka.socialKindComment')
++const account = computed(() => thread.value?.account_name || thread.value?.account_handle || '')
++const post = computed(() => thread.value?.kind === 'comment' ? thread.value?.thread?.post : null)
++const review = computed(() => thread.value?.kind === 'review' ? thread.value?.thread?.review : null)
++const windowClosed = computed(() => socialWindowClosed(thread.value))
++const replyState = computed(() => {
++  const state = review.value?.state
++  return ['pending', 'approved', 'rejected'].includes(state) ? t(`kuraka.socialReview_${state}`) : ''
++})
++const publicNote = computed(() => {
++  if (!thread.value || thread.value.deleted || thread.value.kind === 'dm') return ''
++  return t('kuraka.socialPublicReply', { network: networkName.value })
++})
++
++function safeURL (raw) {
++  try {
++    const url = new URL(raw)
++    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : ''
++  } catch {
++    return ''
++  }
++}
++</script>
+diff --git a/frontend/apps/main/src/features/conversation/social/socialThread.js b/frontend/apps/main/src/features/conversation/social/socialThread.js
+new file mode 100644
+index 00000000..4120718f
+--- /dev/null
++++ b/frontend/apps/main/src/features/conversation/social/socialThread.js
+@@ -0,0 +1,52 @@
++// Kuraka: the Rizamo thread of a social conversation, shared by the message
++// list, the reply box and each message.
++import { reactive, watch } from 'vue'
++import api from '@main/api'
++
++export const SOCIAL_CHANNEL = 'social'
++
++const threads = reactive({})
++const loading = new Map()
++
++export async function loadSocialThread (uuid) {
++  if (!uuid) return null
++  if (loading.has(uuid)) return loading.get(uuid)
++  const request = api.getSocialThread(uuid)
++    .then((resp) => {
++      threads[uuid] = resp.data.data
++      return threads[uuid]
++    })
++    .catch(() => null)
++    .finally(() => loading.delete(uuid))
++  loading.set(uuid, request)
++  return request
++}
++
++export function socialThread (uuid) {
++  return threads[uuid] || null
++}
++
++// Follows the current social conversation, and reloads its thread as messages
++// arrive, since a delivery can close or delete it.
++export function watchSocialThread (store) {
++  watch(
++    () => [store.current?.uuid, store.replyChannel, store.conversationMessages?.length],
++    ([uuid, channel]) => {
++      if (uuid && channel === SOCIAL_CHANNEL) loadSocialThread(uuid)
++    },
++    { immediate: true }
++  )
++}
++
++export function socialWindowClosed (thread, now = Date.now()) {
++  const ends = thread?.thread?.reply_window_ends_at
++  return !!ends && new Date(ends).getTime() <= now
++}
++
++export function socialReplyBlock (thread, text, now = Date.now()) {
++  if (!thread) return ''
++  if (thread.deleted) return 'kuraka.socialThreadDeleted'
++  if (socialWindowClosed(thread, now)) return 'kuraka.socialWindowClosed'
++  if (thread.text_limit && [...text.trim()].length > thread.text_limit) return 'kuraka.socialTooLong'
++  return ''
++}
+diff --git a/frontend/apps/main/src/features/conversation/social/socialThread.test.js b/frontend/apps/main/src/features/conversation/social/socialThread.test.js
+new file mode 100644
+index 00000000..7600244b
+--- /dev/null
++++ b/frontend/apps/main/src/features/conversation/social/socialThread.test.js
+@@ -0,0 +1,21 @@
++import { describe, it, expect } from 'vitest'
++import { socialReplyBlock, socialWindowClosed } from './socialThread.js'
++
++describe('social reply checks', () => {
++  const now = Date.parse('2026-12-14T12:00:00Z')
++  const thread = { deleted: false, text_limit: 5, thread: { reply_window_ends_at: '2026-12-15T00:00:00Z' } }
++
++  it('lets a short reply through an open thread', () => {
++    expect(socialReplyBlock(thread, 'hola', now)).toBe('')
++    expect(socialReplyBlock(null, 'anything', now)).toBe('')
++  })
++
++  it('blocks deleted, closed and too long replies', () => {
++    expect(socialReplyBlock({ ...thread, deleted: true }, 'hola', now)).toBe('kuraka.socialThreadDeleted')
++    expect(socialWindowClosed({ thread: { reply_window_ends_at: '2026-12-14T11:00:00Z' } }, now)).toBe(true)
++    expect(socialWindowClosed({ thread: {} }, now)).toBe(false)
++    expect(socialReplyBlock(thread, 'holaaa', now)).toBe('kuraka.socialTooLong')
++    // Characters, not UTF-16 units.
++    expect(socialReplyBlock(thread, '😀😀😀😀😀', now)).toBe('')
++  })
++})
+diff --git a/frontend/apps/main/src/views/admin/inbox/EditInbox.vue b/frontend/apps/main/src/views/admin/inbox/EditInbox.vue
+index cfe2b6fd..c835d936 100644
+--- a/frontend/apps/main/src/views/admin/inbox/EditInbox.vue
++++ b/frontend/apps/main/src/views/admin/inbox/EditInbox.vue
+@@ -72,6 +72,7 @@
+         :isLoading="isLoading"
+         v-else-if="inbox.channel === 'messenger' || inbox.channel === 'instagram'"
+       />
++      <p v-else-if="inbox.channel === 'social'" class="ui-description">{{ $t('kuraka.socialManaged') }}</p>
+     </div>
+   </LoadingOverlay>
+ </template>
+diff --git a/frontend/apps/main/src/views/admin/inbox/InboxList.vue b/frontend/apps/main/src/views/admin/inbox/InboxList.vue
+index 4960ee2a..dae4b7a8 100644
+--- a/frontend/apps/main/src/views/admin/inbox/InboxList.vue
++++ b/frontend/apps/main/src/views/admin/inbox/InboxList.vue
+@@ -108,7 +108,8 @@ const CHANNEL_LABEL_KEYS = {
+   livechat: 'globals.terms.liveChat',
+   whatsapp: 'globals.terms.whatsapp',
+   messenger: 'kuraka.messenger',
+-  instagram: 'kuraka.instagram'
++  instagram: 'kuraka.instagram',
++  social: 'kuraka.socialChannel'
+ }
+ 
+ const columns = [
+diff --git a/i18n/en-US.json b/i18n/en-US.json
+index 19db717c..3cfddb3d 100644
+--- a/i18n/en-US.json
++++ b/i18n/en-US.json
+@@ -1662,6 +1662,39 @@
+   "kuraka.metaInstagramId": "Instagram account ID",
+   "kuraka.metaInstagramIdHelp": "The Instagram professional account linked to your Facebook Page.",
+   "kuraka.metaNoFiles": "This inbox can only send text. Remove the files and send again.",
++  "kuraka.socialNoFiles": "Social inboxes can only send text. Remove the files and send again.",
++  "kuraka.socialNoThread": "This conversation is not linked to its social thread.",
++  "kuraka.socialThreadDeleted": "This was deleted on the network, so it takes no more replies.",
++  "kuraka.socialWindowClosed": "The time to reply to this conversation has ended.",
++  "kuraka.socialActionUnavailable": "This action is not available here.",
++  "kuraka.socialActionFailed": "Rizamo did not take it. Check the conversation and try again in a few minutes.",
++  "kuraka.socialTooLong": "This network takes replies of up to {limit} characters. Shorten it and send again.",
++  "kuraka.socialManaged": "Kuraka manages this inbox. To change or remove it, go to the domain in the Kuraka panel.",
++  "kuraka.socialChannel": "Social network",
++  "kuraka.socialThreadLabel": "Post or review this conversation answers",
++  "kuraka.socialKindComment": "Comments",
++  "kuraka.socialKindReview": "Review",
++  "kuraka.socialKindDM": "Direct messages",
++  "kuraka.socialDeletedText": "This message was deleted on the network.",
++  "kuraka.socialDeletedBadge": "Deleted on the network",
++  "kuraka.socialWindowClosedBadge": "Reply time ended",
++  "kuraka.socialHiddenBadge": "Hidden on the network",
++  "kuraka.socialLikedBadge": "Liked",
++  "kuraka.socialRating": "Rated {rating} out of 5",
++  "kuraka.socialReview_pending": "Your reply is waiting for Google's approval.",
++  "kuraka.socialReview_approved": "Google published your reply.",
++  "kuraka.socialReview_rejected": "Google rejected your reply. Write a new one.",
++  "kuraka.socialNoCaption": "Post without text",
++  "kuraka.socialOpenPost": "Open post",
++  "kuraka.socialPublicReply": "Replies are public on {network}. Anyone who sees the post can read them.",
++  "kuraka.socialActions": "Actions on the network",
++  "kuraka.socialAction_hide": "Hide on the network",
++  "kuraka.socialAction_unhide": "Show on the network",
++  "kuraka.socialAction_like": "Like",
++  "kuraka.socialAction_unlike": "Remove like",
++  "kuraka.socialAction_delete": "Delete on the network",
++  "kuraka.socialDeleteTitle": "Delete this message on the network?",
++  "kuraka.socialDeleteConfirmation": "It will be removed from the network and cannot be recovered. If it started the thread, the whole thread goes and takes no more replies.",
+   "kuraka.metaNoRecipient": "This person has not written to this Page yet. Meta only lets you reply to people who wrote first.",
+   "kuraka.metaPageId": "Facebook Page ID",
+   "kuraka.metaPageIdHelp": "In Meta Business Suite, Settings, Page info.",
+diff --git a/i18n/es-ES.json b/i18n/es-ES.json
+index 1283ee85..2e859205 100644
+--- a/i18n/es-ES.json
++++ b/i18n/es-ES.json
+@@ -905,6 +905,39 @@
+   "kuraka.metaInstagramId": "ID de la cuenta de Instagram",
+   "kuraka.metaInstagramIdHelp": "La cuenta profesional de Instagram vinculada a tu página de Facebook.",
+   "kuraka.metaNoFiles": "Este buzón solo puede enviar texto. Quita los archivos y envía de nuevo.",
++  "kuraka.socialNoFiles": "Las bandejas sociales solo envían texto. Quita los archivos y envía de nuevo.",
++  "kuraka.socialNoThread": "Esta conversación no está vinculada a su hilo de la red social.",
++  "kuraka.socialThreadDeleted": "Esto se eliminó en la red, así que ya no admite respuestas.",
++  "kuraka.socialWindowClosed": "Se acabó el tiempo para responder a esta conversación.",
++  "kuraka.socialActionUnavailable": "Esta acción no está disponible aquí.",
++  "kuraka.socialActionFailed": "Rizamo no lo aceptó. Revisa la conversación e inténtalo en unos minutos.",
++  "kuraka.socialTooLong": "Esta red acepta respuestas de hasta {limit} caracteres. Acórtala y envía de nuevo.",
++  "kuraka.socialManaged": "Kuraka gestiona este buzón. Para cambiarlo o quitarlo, ve al dominio en el panel de Kuraka.",
++  "kuraka.socialChannel": "Red social",
++  "kuraka.socialThreadLabel": "Publicación o reseña que responde esta conversación",
++  "kuraka.socialKindComment": "Comentarios",
++  "kuraka.socialKindReview": "Reseña",
++  "kuraka.socialKindDM": "Mensajes directos",
++  "kuraka.socialDeletedText": "Este mensaje se eliminó en la red.",
++  "kuraka.socialDeletedBadge": "Eliminado en la red",
++  "kuraka.socialWindowClosedBadge": "Se acabó el tiempo para responder",
++  "kuraka.socialHiddenBadge": "Oculto en la red",
++  "kuraka.socialLikedBadge": "Te gusta",
++  "kuraka.socialRating": "{rating} de 5 estrellas",
++  "kuraka.socialReview_pending": "Tu respuesta espera la aprobación de Google.",
++  "kuraka.socialReview_approved": "Google publicó tu respuesta.",
++  "kuraka.socialReview_rejected": "Google rechazó tu respuesta. Escribe una nueva.",
++  "kuraka.socialNoCaption": "Publicación sin texto",
++  "kuraka.socialOpenPost": "Abrir publicación",
++  "kuraka.socialPublicReply": "Las respuestas son públicas en {network}. Cualquiera que vea la publicación puede leerlas.",
++  "kuraka.socialActions": "Acciones en la red",
++  "kuraka.socialAction_hide": "Ocultar en la red",
++  "kuraka.socialAction_unhide": "Mostrar en la red",
++  "kuraka.socialAction_like": "Me gusta",
++  "kuraka.socialAction_unlike": "Quitar me gusta",
++  "kuraka.socialAction_delete": "Eliminar en la red",
++  "kuraka.socialDeleteTitle": "¿Eliminar este mensaje en la red?",
++  "kuraka.socialDeleteConfirmation": "Se quitará de la red y no se puede recuperar. Si inició el hilo, se va el hilo entero y ya no admite respuestas.",
+   "kuraka.metaNoRecipient": "Esta persona aún no le escribió a esta página. Meta solo deja responder a quien escribió primero.",
+   "kuraka.metaPageId": "ID de la página de Facebook",
+   "kuraka.metaPageIdHelp": "En Meta Business Suite, Configuración, Información de la página.",
+diff --git a/internal/conversation/message.go b/internal/conversation/message.go
+index c2882f7b..62acc5b2 100644
+--- a/internal/conversation/message.go
++++ b/internal/conversation/message.go
+@@ -355,7 +355,7 @@ func (m *Manager) RenderMessageInTemplate(channel string, message *models.Messag
+ 			m.lo.Error("could not render email content using template", "id", message.ID, "error", err)
+ 			return fmt.Errorf("could not render email content using template: %w", err)
+ 		}
+-	case inbox.ChannelLiveChat, inbox.ChannelWhatsApp, inbox.ChannelMessenger, inbox.ChannelInstagram:
++	case inbox.ChannelLiveChat, inbox.ChannelWhatsApp, inbox.ChannelMessenger, inbox.ChannelInstagram, inbox.ChannelSocial:
+ 		m.RenderArticleReferences(message)
+ 		return nil
+ 	default:
+@@ -752,6 +752,11 @@ func (m *Manager) QueueReply(media []mmodels.Media, senderID int, conversationUU
+ 		if err := m.prepareMetaOutbound(inboxRecord, route.UUID, len(media) > 0, metaMap); err != nil {
+ 			return models.Message{}, err
+ 		}
++	case inbox.ChannelSocial:
++		// No signature: networks cap replies at a few hundred characters.
++		if err := m.prepareSocialOutbound(inboxRecord, route.UUID, len(media) > 0, metaMap); err != nil {
++			return models.Message{}, err
++		}
+ 	case inbox.ChannelWhatsApp:
+ 		// Meta accepts one media per message, so a multi-attachment reply must be sent as separate messages.
+ 		if len(media) > 1 {
+diff --git a/internal/conversation/social.go b/internal/conversation/social.go
+new file mode 100644
+index 00000000..29e8b885
+--- /dev/null
++++ b/internal/conversation/social.go
+@@ -0,0 +1,71 @@
++package conversation
++
++import (
++	"database/sql"
++	"errors"
++	"time"
++
++	"github.com/abhinavxd/libredesk/internal/envelope"
++	imodels "github.com/abhinavxd/libredesk/internal/inbox/models"
++)
++
++// SocialThread is a social conversation's Rizamo thread.
++type SocialThread struct {
++	InboxID  int    `db:"inbox_id"`
++	ThreadID string `db:"thread_id"`
++	Data     []byte `db:"data"`
++	Deleted  bool   `db:"deleted"`
++}
++
++// GetSocialThread returns the thread of a conversation; sql.ErrNoRows when it
++// has none.
++func (m *Manager) GetSocialThread(conversationID int) (SocialThread, error) {
++	var t SocialThread
++	err := m.db.Get(&t, `SELECT inbox_id, thread_id, data, deleted FROM kuraka_social_threads WHERE conversation_id = $1`, conversationID)
++	return t, err
++}
++
++// GetSocialThreadByUUID is GetSocialThread for a conversation's UUID.
++func (m *Manager) GetSocialThreadByUUID(conversationUUID string) (SocialThread, error) {
++	var t SocialThread
++	err := m.db.Get(&t, `SELECT t.inbox_id, t.thread_id, t.data, t.deleted FROM kuraka_social_threads t
++		JOIN conversations c ON c.id = t.conversation_id WHERE c.uuid = $1`, conversationUUID)
++	return t, err
++}
++
++// ActivityConversationUUID is the conversation that shows a stored
++// conversation's messages: the one it was merged into, or itself.
++func (m *Manager) ActivityConversationUUID(conversationID int) (string, error) {
++	return m.messageActivityConversation(conversationID)
++}
++
++// prepareSocialOutbound writes the reply's thread into metaMap. A deleted
++// thread or one whose reply window ended takes no reply, and replies are text.
++func (m *Manager) prepareSocialOutbound(inboxRecord imodels.Inbox, conversationUUID string, hasAttachments bool, metaMap map[string]any) error {
++	if hasAttachments {
++		return envelope.NewError(envelope.InputError, m.i18n.T("kuraka.socialNoFiles"), nil)
++	}
++	var t struct {
++		ThreadID string     `db:"thread_id"`
++		Deleted  bool       `db:"deleted"`
++		Window   *time.Time `db:"window"`
++	}
++	err := m.db.Get(&t, `SELECT t.thread_id, t.deleted, NULLIF(t.data->>'reply_window_ends_at', '')::timestamptz AS window
++		FROM kuraka_social_threads t JOIN conversations c ON c.id = t.conversation_id
++		WHERE c.uuid = $1 AND t.inbox_id = $2`, conversationUUID, inboxRecord.ID)
++	if errors.Is(err, sql.ErrNoRows) {
++		return envelope.NewError(envelope.InputError, m.i18n.T("kuraka.socialNoThread"), nil)
++	}
++	if err != nil {
++		m.lo.Error("error fetching social thread", "conversation_uuid", conversationUUID, "error", err)
++		return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
++	}
++	if t.Deleted {
++		return envelope.NewError(envelope.InputError, m.i18n.T("kuraka.socialThreadDeleted"), nil)
++	}
++	if t.Window != nil && !time.Now().Before(*t.Window) {
++		return envelope.NewError(envelope.InputError, m.i18n.T("kuraka.socialWindowClosed"), nil)
++	}
++	metaMap["social_reply"] = map[string]string{"thread_id": t.ThreadID}
++	return nil
++}
+diff --git a/internal/inbox/channel/social/social.go b/internal/inbox/channel/social/social.go
+new file mode 100644
+index 00000000..1948029f
+--- /dev/null
++++ b/internal/inbox/channel/social/social.go
+@@ -0,0 +1,309 @@
++// Package social implements Kuraka's social inboxes: the comments, reviews and
++// Bluesky messages of one Rizamo account. Messages arrive on the social webhook;
++// replies and moderation go to Kuraka's relay, which passes them to Rizamo.
++package social
++
++import (
++	"bytes"
++	"context"
++	"crypto/hmac"
++	"crypto/sha256"
++	"encoding/hex"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"net/http"
++	"net/url"
++	"regexp"
++	"slices"
++	"strconv"
++	"strings"
++	"time"
++
++	"github.com/abhinavxd/libredesk/internal/conversation/models"
++	"github.com/abhinavxd/libredesk/internal/inbox"
++	metaChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/meta"
++	"github.com/zerodha/logf"
++)
++
++const (
++	ChannelSocial = inbox.ChannelSocial
++
++	callTimeout = 30 * time.Second
++	// SignatureTolerance is how far a webhook's timestamp may be from now.
++	SignatureTolerance = 300 * time.Second
++)
++
++// RelayURL is Kuraka's relay, LIBREDESK_SOCIAL__RELAY_URL. Empty: replies fail.
++var RelayURL = ""
++
++var (
++	Networks = []string{"instagram", "facebook", "threads", "linkedin", "tiktok", "youtube", "google", "bluesky", "telegram"}
++	Kinds    = []string{"comment", "review", "dm"}
++
++	provisionID = regexp.MustCompile(`^rzi_[a-z0-9]{1,64}$`)
++	accountID   = regexp.MustCompile(`^acc_[A-Za-z0-9_-]{1,96}$`)
++)
++
++// TextLimits are the replies' lengths, in characters, per network.
++var TextLimits = map[string]int{"instagram": 2000, "facebook": 2000, "youtube": 2000, "google": 2000,
++	"telegram": 2000, "tiktok": 1200, "linkedin": 1248, "threads": 500, "bluesky": 300}
++
++// Config is the per-inbox configuration, with secrets already decrypted.
++type Config struct {
++	Provider      string `json:"provider"`
++	ProvisionID   string `json:"provision_id"`
++	AccountID     string `json:"account_id"`
++	Network       string `json:"network"`
++	Kind          string `json:"kind"`
++	AccountName   string `json:"account_name"`
++	AccountHandle string `json:"account_handle"`
++	RelayToken    string `json:"relay_token"`
++	WebhookSecret string `json:"webhook_secret"`
++}
++
++// Validate checks every field; withSecrets also the two secrets, which an
++// edit sends masked.
++func (c Config) Validate(withSecrets bool) error {
++	switch {
++	case c.Provider != "rizamo":
++		return errors.New("provider")
++	case !provisionID.MatchString(c.ProvisionID):
++		return errors.New("provision_id")
++	case !accountID.MatchString(c.AccountID):
++		return errors.New("account_id")
++	case !slices.Contains(Networks, c.Network):
++		return errors.New("network")
++	case !slices.Contains(Kinds, c.Kind):
++		return errors.New("kind")
++	case len(c.AccountName) > 200 || len(c.AccountHandle) > 200:
++		return errors.New("account_name")
++	case withSecrets && (len(c.RelayToken) < 64 || len(c.RelayToken) > 512):
++		return errors.New("relay_token")
++	case withSecrets && (len(c.WebhookSecret) < 64 || len(c.WebhookSecret) > 512):
++		return errors.New("webhook_secret")
++	}
++	return nil
++}
++
++// Verify checks a webhook delivery: v1=hex HMAC-SHA256(secret,
++// timestamp.delivery.body), within SignatureTolerance of now.
++func (c Config) Verify(timestamp, delivery, signature string, body []byte, now time.Time) bool {
++	seconds, err := strconv.ParseInt(timestamp, 10, 64)
++	if err != nil || delivery == "" || len(delivery) > 200 || c.WebhookSecret == "" {
++		return false
++	}
++	if age := now.Sub(time.Unix(seconds, 0)); age > SignatureTolerance || age < -SignatureTolerance {
++		return false
++	}
++	got, err := hex.DecodeString(strings.TrimPrefix(signature, "v1="))
++	if err != nil || !strings.HasPrefix(signature, "v1=") {
++		return false
++	}
++	mac := hmac.New(sha256.New, []byte(c.WebhookSecret))
++	mac.Write([]byte(timestamp + "." + delivery + "."))
++	mac.Write(body)
++	return hmac.Equal(got, mac.Sum(nil))
++}
++
++// Person is an author or a thread's contact.
++type Person struct {
++	Name      string `json:"name"`
++	Handle    string `json:"handle"`
++	AvatarURL string `json:"avatar_url"`
++}
++
++type Attachment struct {
++	Type string `json:"type"`
++	URL  string `json:"url"`
++}
++
++// Message is a message as the contract between Kuraka and Libredesk has it.
++type Message struct {
++	ID            string       `json:"id"`
++	Direction     string       `json:"direction"`
++	Author        Person       `json:"author"`
++	Text          string       `json:"text"`
++	At            string       `json:"at"`
++	First         bool         `json:"first"`
++	Hidden        bool         `json:"hidden"`
++	Liked         *bool        `json:"liked"`
++	Status        string       `json:"status"`
++	DeliveryError string       `json:"delivery_error"`
++	Deleted       bool         `json:"deleted"`
++	Attachments   []Attachment `json:"attachments"`
++}
++
++// Meta is what a message keeps under "social" in its meta.
++func (m Message) Meta() map[string]any {
++	return map[string]any{"social": map[string]any{"id": m.ID, "direction": m.Direction, "author": m.Author, "first": m.First,
++		"hidden": m.Hidden, "liked": m.Liked, "status": m.Status, "delivery_error": m.DeliveryError, "deleted": m.Deleted, "at": m.At}}
++}
++
++// RelayError is the relay's refusal.
++type RelayError struct {
++	Status        int
++	Code, Message string
++}
++
++func (e *RelayError) Error() string {
++	return fmt.Sprintf("social relay: %d %s: %s", e.Status, e.Code, e.Message)
++}
++
++// SourceIDUpdater stores the Rizamo id of a reply on its message.
++type SourceIDUpdater interface {
++	UpdateMessageSourceID(messageUUID, sourceID string) error
++}
++
++type Social struct {
++	id     int
++	name   string
++	config Config
++	lo     *logf.Logger
++	http   *http.Client
++	source SourceIDUpdater
++}
++
++func New(id int, name string, cfg Config, source SourceIDUpdater, lo *logf.Logger) (*Social, error) {
++	if err := cfg.Validate(false); err != nil {
++		return nil, fmt.Errorf("invalid social config: %s", err)
++	}
++	return &Social{id: id, name: name, config: cfg, lo: lo, source: source,
++		http: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
++}
++
++func (s *Social) Identifier() int          { return s.id }
++func (s *Social) Config() Config           { return s.config }
++func (s *Social) Channel() string          { return ChannelSocial }
++func (s *Social) Name() string             { return s.name }
++func (s *Social) FromAddress() string      { return "" }
++func (s *Social) ReplyToAddress() string   { return "" }
++func (s *Social) FromNameTemplate() string { return "" }
++func (s *Social) Close() error             { return nil }
++
++// Receive is a no-op. Messages arrive on the social webhook.
++func (s *Social) Receive(ctx context.Context) error { return nil }
++
++// SendMeta is what message.meta carries under "social_reply" for a reply;
++// "social" holds the message as Rizamo has it.
++type SendMeta struct {
++	ThreadID string `json:"thread_id"`
++}
++
++// Send posts a reply to the thread. Its idempotency key is the message's, and
++// a retry of a failed reply names it, so a reply never goes out twice.
++func (s *Social) Send(message models.OutboundMessage) error {
++	var env struct {
++		Social SendMeta `json:"social_reply"`
++	}
++	if len(message.Meta) > 0 {
++		if err := json.Unmarshal(message.Meta, &env); err != nil {
++			return fmt.Errorf("parsing social send meta: %w", err)
++		}
++	}
++	if env.Social.ThreadID == "" {
++		return errors.New("missing thread on outbound message")
++	}
++	if len(message.Attachments) > 0 {
++		return errors.New("social replies are text only")
++	}
++	text := strings.TrimSpace(metaChannel.TextBody(message))
++	if text == "" {
++		return errors.New("outbound message has no content")
++	}
++	key := message.UUID
++	if message.SourceID != "" {
++		key += ":" + message.SourceID
++	}
++	var out struct {
++		Message Message `json:"message"`
++	}
++	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
++	defer cancel()
++	err := s.call(ctx, http.MethodPost, "/threads/"+url.PathEscape(env.Social.ThreadID)+"/messages",
++		map[string]string{"text": text, "idempotency_key": key, "retry_of": message.SourceID}, &out)
++	if err != nil {
++		return err
++	}
++	if out.Message.ID != "" && s.source != nil {
++		if err := s.source.UpdateMessageSourceID(message.UUID, out.Message.ID); err != nil {
++			s.lo.Error("error storing social reply id", "message_uuid", message.UUID, "error", err)
++		}
++	}
++	if out.Message.Status == "failed" {
++		return fmt.Errorf("social reply failed: %s", out.Message.DeliveryError)
++	}
++	return nil
++}
++
++func messagePath(threadID, messageID string) string {
++	return "/threads/" + url.PathEscape(threadID) + "/messages/" + url.PathEscape(messageID)
++}
++
++// SetHidden hides or shows a comment on its network.
++func (s *Social) SetHidden(ctx context.Context, threadID, messageID string, hidden bool) (Message, error) {
++	var out struct {
++		Message Message `json:"message"`
++	}
++	err := s.call(ctx, http.MethodPatch, messagePath(threadID, messageID), map[string]bool{"hidden": hidden}, &out)
++	return out.Message, err
++}
++
++// SetLiked likes a comment as the account, or takes the like back.
++func (s *Social) SetLiked(ctx context.Context, threadID, messageID string, liked bool, key string) (Message, error) {
++	var out struct {
++		Message Message `json:"message"`
++	}
++	err := s.call(ctx, http.MethodPost, messagePath(threadID, messageID)+"/like", map[string]any{"liked": liked, "idempotency_key": key}, &out)
++	return out.Message, err
++}
++
++// Delete deletes a message on its network; threadDeleted when it started the thread.
++func (s *Social) Delete(ctx context.Context, threadID, messageID string) (threadDeleted bool, err error) {
++	var out struct {
++		ThreadDeleted bool `json:"thread_deleted"`
++	}
++	err = s.call(ctx, http.MethodDelete, messagePath(threadID, messageID), nil, &out)
++	return out.ThreadDeleted, err
++}
++
++func (s *Social) call(ctx context.Context, method, path string, in, out any) error {
++	if RelayURL == "" {
++		return &RelayError{Status: 502, Code: "rizamo_error", Message: "social relay is not configured"}
++	}
++	var body io.Reader
++	if in != nil {
++		raw, err := json.Marshal(in)
++		if err != nil {
++			return err
++		}
++		body = bytes.NewReader(raw)
++	}
++	req, err := http.NewRequestWithContext(ctx, method, RelayURL+path, body)
++	if err != nil {
++		return err
++	}
++	req.Header.Set("Authorization", "Bearer "+s.config.RelayToken)
++	req.Header.Set("Content-Type", "application/json")
++	resp, err := s.http.Do(req)
++	if err != nil {
++		return err
++	}
++	defer resp.Body.Close()
++	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
++	if resp.StatusCode != http.StatusOK {
++		var e struct {
++			Error struct {
++				Code    string `json:"code"`
++				Message string `json:"message"`
++			} `json:"error"`
++		}
++		_ = json.Unmarshal(raw, &e)
++		return &RelayError{Status: resp.StatusCode, Code: e.Error.Code, Message: e.Error.Message}
++	}
++	if out != nil {
++		return json.Unmarshal(raw, out)
++	}
++	return nil
++}
+diff --git a/internal/inbox/channel/social/social_test.go b/internal/inbox/channel/social/social_test.go
+new file mode 100644
+index 00000000..4a02b3af
+--- /dev/null
++++ b/internal/inbox/channel/social/social_test.go
+@@ -0,0 +1,103 @@
++package social
++
++import (
++	"crypto/hmac"
++	"crypto/sha256"
++	"encoding/hex"
++	"encoding/json"
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"strconv"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/abhinavxd/libredesk/internal/conversation/models"
++)
++
++type sources map[string]string
++
++func (s sources) UpdateMessageSourceID(uuid, id string) error { s[uuid] = id; return nil }
++
++func config() Config {
++	return Config{Provider: "rizamo", ProvisionID: "rzi_abc123", AccountID: "acc_1", Network: "bluesky", Kind: "comment",
++		RelayToken: strings.Repeat("t", 64), WebhookSecret: strings.Repeat("s", 64)}
++}
++
++func TestConfig(t *testing.T) {
++	c := config()
++	if err := c.Validate(true); err != nil {
++		t.Fatal(err)
++	}
++	for _, bad := range []func(*Config){
++		func(c *Config) { c.Provider = "meta" }, func(c *Config) { c.ProvisionID = "x" }, func(c *Config) { c.AccountID = "1" },
++		func(c *Config) { c.Network = "x" }, func(c *Config) { c.Kind = "mention" }, func(c *Config) { c.RelayToken = "short" },
++	} {
++		c := config()
++		bad(&c)
++		if c.Validate(true) == nil {
++			t.Fatalf("accepted %+v", c)
++		}
++	}
++	c.RelayToken = ""
++	if c.Validate(false) != nil {
++		t.Fatal("an edit sends no secrets")
++	}
++
++	now := time.Unix(1_800_000_000, 0)
++	body := []byte(`{"a":1}`)
++	stamp := strconv.FormatInt(now.Unix(), 10)
++	mac := hmac.New(sha256.New, []byte(c.WebhookSecret))
++	mac.Write([]byte(stamp + ".d1." + string(body)))
++	sig := "v1=" + hex.EncodeToString(mac.Sum(nil))
++	if !c.Verify(stamp, "d1", sig, body, now) {
++		t.Fatal("valid signature refused")
++	}
++	if c.Verify(stamp, "d2", sig, body, now) || c.Verify(stamp, "d1", sig, []byte(`{"a":2}`), now) ||
++		c.Verify(stamp, "d1", sig, body, now.Add(301*time.Second)) || c.Verify(stamp, "d1", strings.TrimPrefix(sig, "v1="), body, now) {
++		t.Fatal("bad delivery accepted")
++	}
++}
++
++func TestSend(t *testing.T) {
++	var got []map[string]string
++	status := "sent"
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.Header.Get("Authorization") != "Bearer "+strings.Repeat("t", 64) || r.URL.Path != "/threads/thr_1/messages" {
++			w.WriteHeader(401)
++			return
++		}
++		raw, _ := io.ReadAll(r.Body)
++		var in map[string]string
++		_ = json.Unmarshal(raw, &in)
++		got = append(got, in)
++		_ = json.NewEncoder(w).Encode(map[string]any{"message": map[string]any{"id": "msg_" + strconv.Itoa(len(got)), "status": status, "delivery_error": "Too long"}})
++	}))
++	defer srv.Close()
++	RelayURL = srv.URL
++	defer func() { RelayURL = "" }()
++	ids := sources{}
++	s, err := New(1, "x", config(), ids, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	meta := json.RawMessage(`{"social_reply":{"thread_id":"thr_1"}}`)
++	if err := s.Send(models.OutboundMessage{UUID: "u1", Content: "Hola", Meta: meta}); err != nil {
++		t.Fatal(err)
++	}
++	if got[0]["text"] != "Hola" || got[0]["idempotency_key"] != "u1" || got[0]["retry_of"] != "" || ids["u1"] != "msg_1" {
++		t.Fatalf("send: %v %v", got, ids)
++	}
++	// A retry names the failed reply and uses a key of its own.
++	status = "failed"
++	if err := s.Send(models.OutboundMessage{UUID: "u1", Content: "Hola", Meta: meta, SourceID: "msg_1"}); err == nil {
++		t.Fatal("failed reply reported as sent")
++	}
++	if got[1]["retry_of"] != "msg_1" || got[1]["idempotency_key"] != "u1:msg_1" || ids["u1"] != "msg_2" {
++		t.Fatalf("retry: %v %v", got, ids)
++	}
++	if s.Send(models.OutboundMessage{UUID: "u2", Content: "x", Meta: json.RawMessage(`{}`)}) == nil {
++		t.Fatal("sent without a thread")
++	}
++}
+diff --git a/internal/inbox/inbox.go b/internal/inbox/inbox.go
+index f4deea06..3ffa5337 100644
+--- a/internal/inbox/inbox.go
++++ b/internal/inbox/inbox.go
+@@ -35,6 +35,8 @@ const (
+ 	// Kuraka: Facebook Messenger and Instagram Direct through a Facebook Page.
+ 	ChannelMessenger = "messenger"
+ 	ChannelInstagram = "instagram"
++	// Kuraka: comments, reviews and Bluesky messages of a Rizamo account.
++	ChannelSocial = "social"
+ )
+ 
+ var (
+@@ -501,7 +503,7 @@ func (m *Manager) Update(id int, inbox imodels.Inbox) (imodels.Inbox, error) {
+ 			}
+ 			inbox.Secret = null.StringFrom(encryptedSecret)
+ 		}
+-	case ChannelWhatsApp, ChannelMessenger, ChannelInstagram:
++	case ChannelWhatsApp, ChannelMessenger, ChannelInstagram, ChannelSocial:
+ 		merged, err := m.MergeWhatsAppSecrets(current.Config, inbox.Config)
+ 		if err != nil {
+ 			return imodels.Inbox{}, err
+@@ -591,7 +593,7 @@ func (m *Manager) MergeWhatsAppSecrets(current, update json.RawMessage) (json.Ra
+ 		m.lo.Error("error unmarshalling whatsapp update config", "error", err)
+ 		return nil, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+ 	}
+-	for _, fieldName := range []string{"access_token", "app_secret", "webhook_verify_token"} {
++	for _, fieldName := range []string{"access_token", "app_secret", "webhook_verify_token", "relay_token", "webhook_secret"} {
+ 		val, _ := updateCfg[fieldName].(string)
+ 		if val == "" || strings.Contains(val, stringutil.PasswordDummy) {
+ 			if existing, ok := currentCfg[fieldName].(string); ok {
+@@ -926,7 +928,7 @@ func (m *Manager) encryptInboxConfig(config json.RawMessage) (json.RawMessage, e
+ 		}
+ 	}
+ 
+-	for _, fieldName := range []string{"access_token", "app_secret", "webhook_verify_token"} {
++	for _, fieldName := range []string{"access_token", "app_secret", "webhook_verify_token", "relay_token", "webhook_secret"} {
+ 		if value, ok := cfg[fieldName].(string); ok && value != "" && !crypto.IsEncrypted(value) {
+ 			encrypted, err := crypto.Encrypt(value, m.encryptionKey)
+ 			if err != nil {
+@@ -1002,7 +1004,7 @@ func (m *Manager) decryptInboxConfig(config json.RawMessage) (json.RawMessage, e
+ 		}
+ 	}
+ 
+-	for _, fieldName := range []string{"access_token", "app_secret", "webhook_verify_token"} {
++	for _, fieldName := range []string{"access_token", "app_secret", "webhook_verify_token", "relay_token", "webhook_secret"} {
+ 		if value, ok := cfg[fieldName].(string); ok && crypto.IsEncrypted(value) {
+ 			decrypted, err := crypto.Decrypt(value, m.encryptionKey)
+ 			if err != nil {
+diff --git a/internal/inbox/models/models.go b/internal/inbox/models/models.go
+index 4a1e7d07..92087cc6 100644
+--- a/internal/inbox/models/models.go
++++ b/internal/inbox/models/models.go
+@@ -191,13 +191,13 @@ func (m *Inbox) ClearPasswords() error {
+ 		if m.Secret.Valid && m.Secret.String != "" {
+ 			m.Secret = null.StringFrom(strings.Repeat(stringutil.PasswordDummy, 10))
+ 		}
+-	case "whatsapp", "messenger", "instagram":
++	case "whatsapp", "messenger", "instagram", "social":
+ 		var cfg map[string]any
+ 		if err := json.Unmarshal(m.Config, &cfg); err != nil {
+ 			return err
+ 		}
+ 		dummy := strings.Repeat(stringutil.PasswordDummy, 10)
+-		for _, field := range []string{"access_token", "app_secret", "webhook_verify_token"} {
++		for _, field := range []string{"access_token", "app_secret", "webhook_verify_token", "relay_token", "webhook_secret"} {
+ 			if v, ok := cfg[field].(string); ok && v != "" {
+ 				cfg[field] = dummy
+ 			}
+diff --git a/internal/kuraka/migrate.go b/internal/kuraka/migrate.go
+index fabb6182..ddaaf27c 100644
+--- a/internal/kuraka/migrate.go
++++ b/internal/kuraka/migrate.go
+@@ -9,7 +9,7 @@ import (
+ // Migrate applies Kuraka's schema changes outside upstream's versioned migrations.
+ func Migrate(db *sqlx.DB) error {
+ 	// A new enum value cannot be used in the transaction that adds it, so these run first.
+-	for _, ch := range []string{"messenger", "instagram"} {
++	for _, ch := range []string{"messenger", "instagram", "social"} {
+ 		if _, err := db.Exec(`ALTER TYPE channels ADD VALUE IF NOT EXISTS '` + ch + `'`); err != nil {
+ 			return err
+ 		}
+@@ -108,6 +108,19 @@ CREATE INDEX IF NOT EXISTS index_conversation_messages_on_delivery ON conversati
+ 		return err
+ 	}
+ 	_, err = tx.Exec(`INSERT INTO settings (key, value) VALUES ('app.auto_assign_instant', 'true'::jsonb), ('app.auto_assign_interval', '300'::jsonb) ON CONFLICT (key) DO NOTHING`)
++	if err != nil {
++		return err
++	}
++	// Social inboxes: one conversation per Rizamo thread of an inbox, with what
++	// the thread shows (post, review, its contact) for the conversation view.
++	_, err = tx.Exec(`CREATE TABLE IF NOT EXISTS kuraka_social_threads (
++    inbox_id INT NOT NULL REFERENCES inboxes(id) ON DELETE CASCADE,
++    thread_id TEXT NOT NULL CHECK (length(thread_id) BETWEEN 1 AND 200),
++    conversation_id BIGINT NOT NULL UNIQUE REFERENCES conversations(id) ON DELETE CASCADE,
++    data JSONB NOT NULL DEFAULT '{}'::jsonb,
++    deleted BOOLEAN NOT NULL DEFAULT false,
++    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
++    PRIMARY KEY (inbox_id, thread_id))`)
+ 	if err != nil {
+ 		return err
+ 	}
+diff --git a/schema.sql b/schema.sql
+index 7c7bb33b..b7c499f9 100644
+--- a/schema.sql
++++ b/schema.sql
+@@ -1,6 +1,6 @@
+ CREATE EXTENSION IF NOT EXISTS pg_trgm;
+ 
+-DROP TYPE IF EXISTS "channels" CASCADE; CREATE TYPE "channels" AS ENUM ('email', 'livechat', 'whatsapp', 'messenger', 'instagram');
++DROP TYPE IF EXISTS "channels" CASCADE; CREATE TYPE "channels" AS ENUM ('email', 'livechat', 'whatsapp', 'messenger', 'instagram', 'social');
+ DROP TYPE IF EXISTS "message_type" CASCADE; CREATE TYPE "message_type" AS ENUM ('incoming','outgoing','activity');
+ DROP TYPE IF EXISTS "message_sender_type" CASCADE; CREATE TYPE "message_sender_type" AS ENUM ('agent','contact');
+ DROP TYPE IF EXISTS "message_status" CASCADE; CREATE TYPE "message_status" AS ENUM ('received','sent','failed','pending');
