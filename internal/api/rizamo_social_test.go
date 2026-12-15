@@ -427,6 +427,41 @@ func TestRizamoSocialDelivery(t *testing.T) {
 		t.Fatalf("review envelope: %s", byInbox[fmt.Sprint(reviews["inbox_id"])])
 	}
 
+	// Events the webhook missed are read again, from where the last read ended
+	// less an overlap, and each is stored once.
+	h.s.recoverRizamoEvents(ctx)
+	start := now.UTC().Format(time.RFC3339)
+	if len(rz.reads) != 0 {
+		t.Fatalf("first read: %v", rz.reads)
+	}
+	rizamoEventPage = 1
+	t.Cleanup(func() { rizamoEventPage = 200 })
+	at := func(d time.Duration) string { return now.Add(d).UTC().Format(time.RFC3339) }
+	data := json.RawMessage(`{"threadId":"thr_r","messageId":"msg_r2","network":"google","accountId":"acc_g"}`)
+	rz.activity = []rizamo.ActivityEvent{
+		{ID: "ev_late", Type: "review.received", At: at(4 * time.Minute), Data: data},
+		{ID: "ev_r", Type: "review.received", At: at(3 * time.Minute), Data: data},
+		{ID: "ev_old", Type: "review.received", At: at(-time.Hour), Data: data},
+	}
+	now = now.Add(5 * time.Minute)
+	h.s.recoverRizamoEvents(ctx)
+	if want := "review.received " + now.Add(-5*time.Minute-recoverOverlap).UTC().Format(time.RFC3339) + " " + at(0); !slices.Contains(rz.reads, want) || !strings.HasPrefix(rz.reads[0], "message.received "+at(-5*time.Minute-recoverOverlap)) {
+		t.Fatalf("reads from %s: %v", start, rz.reads)
+	}
+	due = nil
+	list, _ = h.st.DueRizamoEvents(ctx, now, 100)
+	for _, e := range list {
+		due = append(due, e.ID)
+	}
+	if !slices.Equal(due, []string{"ev_late"}) {
+		t.Fatalf("recovered: %v", due)
+	}
+	h.s.deliverRizamo(ctx)
+	if len(calls) != 5 || !strings.Contains(string(bodies[4]), `"kind":"review"`) {
+		t.Fatalf("recovered delivery: %d", len(calls))
+	}
+	calls, bodies = calls[:4], bodies[:4]
+
 	// A thread Rizamo no longer has is sent as deleted.
 	delete(rz.threads, "thr_c")
 	hook("ev_gone", strings.Replace(comment, "msg_c", "msg_root", 1))

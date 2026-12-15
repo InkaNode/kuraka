@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/InkaNode/kuraka/internal/rizamo"
 	"github.com/InkaNode/kuraka/internal/store"
@@ -209,4 +210,88 @@ func (s *Server) forwardSocial(ctx context.Context, delivery string, event rizam
 		return fmt.Errorf("helpdesk answered %d", resp.StatusCode)
 	}
 	return nil
+}
+
+const rizamoSinceSetting = "rizamo.events_since"
+
+// Recovery reads Rizamo's event list every recoverEvery, from where the last
+// read ended less recoverOverlap, for events the webhook did not bring.
+const (
+	recoverEvery   = 15 * time.Minute
+	recoverOverlap = 10 * time.Minute
+	recoverPages   = 20
+)
+
+// rizamoEventPage is how many events a read asks for; tests make it small.
+var rizamoEventPage = 200
+
+// recoverRizamoEvents stores the events of the webhook's types since the last
+// read. Events keep their ids, so one the webhook brought is not stored twice.
+// The first read only marks where the next starts.
+func (s *Server) recoverRizamoEvents(ctx context.Context) {
+	hook, err := s.st.GetSetting(ctx, rizamoWebhookIDSetting)
+	if err != nil || hook == "" {
+		return
+	}
+	c, err := s.rizamoClient(ctx)
+	if err != nil {
+		return
+	}
+	until := s.now().UTC()
+	since, err := s.st.GetSetting(ctx, rizamoSinceSetting)
+	if err != nil {
+		return
+	}
+	from, err := time.Parse(time.RFC3339, since)
+	if err == nil {
+		from = from.Add(-recoverOverlap)
+		woke := false
+		for _, kind := range rizamoEvents {
+			cursor := ""
+			for range recoverPages {
+				items, next, err := c.ListEvents(ctx, rizamo.EventListOptions{Type: kind, Since: from.Format(time.RFC3339),
+					Until: until.Format(time.RFC3339), Limit: rizamoEventPage, Cursor: cursor})
+				if err != nil {
+					s.log.Warn("rizamo events not read", "type", kind, "error", err)
+					return // read again from the same point
+				}
+				for _, item := range items {
+					body, err := json.Marshal(item)
+					if err != nil {
+						continue
+					}
+					var event rizamo.Event
+					if json.Unmarshal(body, &event) != nil {
+						continue
+					}
+					wanted, err := s.rizamoEventWanted(ctx, event)
+					if err != nil {
+						return
+					}
+					payload := ""
+					if wanted {
+						payload, woke = string(body), true
+					}
+					if err := s.st.AddRizamoEvent(ctx, item.ID, payload, s.now()); err != nil {
+						return
+					}
+				}
+				if cursor = next; cursor == "" {
+					break
+				}
+			}
+			if cursor != "" {
+				s.log.Warn("rizamo events left unread", "type", kind, "pages", recoverPages)
+			}
+		}
+		if woke {
+			select {
+			case s.rizamoWake <- struct{}{}:
+			default:
+			}
+		}
+	}
+	if err := s.st.SetSetting(ctx, rizamoSinceSetting, until.Format(time.RFC3339)); err != nil {
+		s.log.Warn("rizamo event progress not stored", "error", err)
+	}
 }

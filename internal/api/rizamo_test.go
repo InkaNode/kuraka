@@ -49,6 +49,8 @@ type fakeRizamo struct {
 	connection string
 	threads    map[string]rizamo.ThreadDetail
 	posts      map[string]rizamo.NetworkPost
+	activity   []rizamo.ActivityEvent // newest first
+	reads      []string               // "type since until"
 }
 
 const rizamoSecret = "whsec_c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0IQ=="
@@ -111,6 +113,22 @@ func (f *fakeRizamo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, detail)
+	case r.Method == "GET" && path == "/events":
+		q := r.URL.Query()
+		f.reads = append(f.reads, q.Get("type")+" "+q.Get("since")+" "+q.Get("until"))
+		var items []rizamo.ActivityEvent
+		for _, e := range f.activity {
+			if e.Type == q.Get("type") && e.At >= q.Get("since") && e.At < q.Get("until") {
+				items = append(items, e)
+			}
+		}
+		start, _ := strconv.Atoi(q.Get("cursor"))
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		end, next := min(start+limit, len(items)), any(nil)
+		if end < len(items) {
+			next = strconv.Itoa(end)
+		}
+		writeJSON(w, 200, map[string]any{"items": items[start:end], "nextCursor": next})
 	case r.Method == "GET" && strings.HasPrefix(path, "/network-posts/"):
 		post, ok := f.posts[strings.TrimPrefix(path, "/network-posts/")]
 		if !ok {

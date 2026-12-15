@@ -129,7 +129,12 @@ func (s *Server) StartRizamoDelivery(ctx context.Context) <-chan struct{} {
 		s.upgradeRizamoWebhook(ctx)
 		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
+		var recovered time.Time
 		for {
+			if s.now().Sub(recovered) >= recoverEvery {
+				s.recoverRizamoEvents(ctx)
+				recovered = s.now()
+			}
 			s.deliverRizamo(ctx)
 			select {
 			case <-ctx.Done():

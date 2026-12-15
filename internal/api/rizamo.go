@@ -265,7 +265,7 @@ func (s *Server) deleteRizamo(_ http.ResponseWriter, r *http.Request) (any, erro
 			s.log.Warn("rizamo webhook not deleted", "webhook_id", hook, "error", err)
 		}
 	}
-	for _, key := range []string{rizamoKeySetting, rizamoWebhookIDSetting, rizamoSecretSetting} {
+	for _, key := range []string{rizamoKeySetting, rizamoWebhookIDSetting, rizamoSecretSetting, rizamoSinceSetting} {
 		if err := s.st.SetSetting(r.Context(), key, ""); err != nil {
 			return nil, err
 		}
