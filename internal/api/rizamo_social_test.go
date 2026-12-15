@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -461,6 +462,83 @@ func TestRizamoSocialDelivery(t *testing.T) {
 		t.Fatalf("recovered delivery: %d", len(calls))
 	}
 	calls, bodies = calls[:4], bodies[:4]
+
+	// Libredesk's replies and moderation go through the relay with the inbox's token.
+	commentToken, reviewToken := relayToken(secrets[comments["inbox_id"].(float64)]), relayToken(secrets[reviews["inbox_id"].(float64)])
+	rz.threads["thr_w"] = rizamo.ThreadDetail{Thread: rizamo.Thread{ID: "thr_w", ProfileID: "prof_a", AccountID: "acc_ig", Network: "instagram",
+		Kind: "comment", ReplyWindowEndsAt: at(-time.Minute)}}
+	relay := func(method, path, token string, body any, status int, header ...string) map[string]any {
+		t.Helper()
+		var reader io.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			reader = bytes.NewReader(raw)
+		}
+		req, _ := http.NewRequest(method, h.http.URL+"/social-relay"+path, reader)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		for _, name := range header {
+			req.Header.Set(name, "203.0.113.1")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != status {
+			t.Fatalf("%s %s: %d %s", method, path, resp.StatusCode, raw)
+		}
+		var out map[string]any
+		_ = json.Unmarshal(raw, &out)
+		return out
+	}
+	code := func(out map[string]any) any { return out["error"].(map[string]any)["code"] }
+	reply := map[string]any{"text": "Gracias", "idempotency_key": "ld-1"}
+	relay("POST", "/threads/thr_c/messages", commentToken, reply, 404, "X-Forwarded-For")
+	relay("POST", "/threads/thr_c/messages", "wrong", reply, 401)
+	if out := relay("POST", "/threads/thr_c/messages", commentToken, reply, 200); out["message"].(map[string]any)["id"] != "msg_out" ||
+		rz.replies[len(rz.replies)-1] != "thr_c: Gracias" || rz.moderated[len(rz.moderated)-1] != "POST /inbox/threads/thr_c/messages ld-1" {
+		t.Fatalf("reply: %v %v", out, rz.moderated)
+	}
+	for _, thread := range []string{"thr_r", "thr_moved", "thr_none"} {
+		if out := relay("POST", "/threads/"+thread+"/messages", commentToken, reply, 404); code(out) != "not_found" {
+			t.Fatalf("%s: %v", thread, out)
+		}
+	}
+	relay("POST", "/threads/thr_r/messages", reviewToken, reply, 200)
+	if code(relay("POST", "/threads/thr_c/messages", commentToken, map[string]any{"text": strings.Repeat("a", 2001), "idempotency_key": "k"}, 422)) != "text_too_long" ||
+		code(relay("POST", "/threads/thr_c/messages", commentToken, map[string]any{"text": " ", "idempotency_key": "k"}, 422)) != "invalid_input" ||
+		code(relay("POST", "/threads/thr_w/messages", commentToken, reply, 422)) != "window_closed" ||
+		code(relay("POST", "/threads/thr_c/messages", commentToken, map[string]any{"text": "late", "idempotency_key": "k"}, 409)) != "conflict" {
+		t.Fatal("refusals")
+	}
+	moderated := len(rz.moderated)
+	if out := relay("PATCH", "/threads/thr_c/messages/msg_c", commentToken, map[string]bool{"hidden": true}, 200); out["message"].(map[string]any)["hidden"] != true {
+		t.Fatalf("hide: %v", out)
+	}
+	relay("PATCH", "/threads/thr_c/messages/msg_c", commentToken, map[string]any{}, 422)
+	relay("PATCH", "/threads/thr_c/messages/msg_foreign", commentToken, map[string]bool{"hidden": true}, 404)
+	if out := relay("DELETE", "/threads/thr_c/messages/msg_root", commentToken, nil, 200); out["deleted"] != true || out["thread_deleted"] != true {
+		t.Fatalf("delete: %v", out)
+	}
+	if out := relay("POST", "/threads/thr_c/messages/msg_c/like", commentToken, map[string]any{"liked": true, "idempotency_key": "like-1"}, 200); out["message"].(map[string]any)["liked"] != true {
+		t.Fatalf("like: %v", out)
+	}
+	relay("POST", "/threads/thr_c/messages/msg_c/like", commentToken, map[string]any{"liked": true}, 422)
+	relay("GET", "/threads/thr_c/messages", commentToken, nil, 404)
+	want := []string{"PATCH /inbox/threads/thr_c/messages/msg_c ", "PATCH /inbox/threads/thr_c/messages/msg_foreign ",
+		"DELETE /inbox/threads/thr_c/messages/msg_root ", "POST /inbox/threads/thr_c/messages/msg_c/like like-1"}
+	if !slices.Equal(rz.moderated[moderated:], want) {
+		t.Fatalf("moderated: %q", rz.moderated[moderated:])
+	}
+	if err := h.st.DisableRizamoInbox(ctx, int64(comments["id"].(float64))); err != nil {
+		t.Fatal(err)
+	}
+	relay("POST", "/threads/thr_c/messages", commentToken, reply, 401)
+	if err := h.st.ActivateRizamoInbox(ctx, int64(comments["id"].(float64)), int64(comments["inbox_id"].(float64))); err != nil {
+		t.Fatal(err)
+	}
 
 	// A thread Rizamo no longer has is sent as deleted.
 	delete(rz.threads, "thr_c")

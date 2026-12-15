@@ -213,6 +213,7 @@ func (s *Server) Handler() http.Handler {
 	// calls (token-authenticated, private network only like /wa).
 	mux.HandleFunc("POST "+rizamoHookPath, s.rizamoWebhook)
 	mux.HandleFunc(metaPrefix+"/", s.metaStandIn)
+	mux.HandleFunc(socialRelayPrefix+"/", s.socialRelay)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/_kuraka/") ||
 			(r.Method != http.MethodGet && r.Method != http.MethodHead) {
@@ -233,7 +234,7 @@ func (s *Server) Handler() http.Handler {
 			mux.ServeHTTP(w, r)
 			return
 		}
-		if r.URL.Path == rizamoHookPath || strings.HasPrefix(r.URL.Path, metaPrefix+"/") {
+		if r.URL.Path == rizamoHookPath || strings.HasPrefix(r.URL.Path, metaPrefix+"/") || strings.HasPrefix(r.URL.Path, socialRelayPrefix+"/") {
 			// Not browser routes either; each checks its own credentials and body size.
 			mux.ServeHTTP(w, r)
 			return

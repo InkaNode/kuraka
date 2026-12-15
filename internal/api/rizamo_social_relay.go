@@ -20,7 +20,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/InkaNode/kuraka/internal/auth"
 	"github.com/InkaNode/kuraka/internal/rizamo"
 	"github.com/InkaNode/kuraka/internal/store"
 )
@@ -294,4 +296,159 @@ func (s *Server) recoverRizamoEvents(ctx context.Context) {
 	if err := s.st.SetSetting(ctx, rizamoSinceSetting, until.Format(time.RFC3339)); err != nil {
 		s.log.Warn("rizamo event progress not stored", "error", err)
 	}
+}
+
+const socialRelayPrefix = "/social-relay"
+
+// socialTextLimits are the replies' lengths, in characters, per network.
+var socialTextLimits = map[string]int{"instagram": 2000, "facebook": 2000, "youtube": 2000, "google": 2000,
+	"telegram": 2000, "tiktok": 1200, "linkedin": 1248, "threads": 500, "bluesky": 300}
+
+// The relay's error codes Rizamo may give that pass on as they are.
+var socialRelayCodes = []string{"capability_missing", "window_closed", "text_too_long"}
+
+func relayError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": message}})
+}
+
+// relayRizamoError answers for a failed Rizamo call. An unclear outcome is
+// rizamo_error, which Libredesk does not retry: the next delivery settles it.
+func relayRizamoError(w http.ResponseWriter, err error) {
+	ae, ok := errors.AsType[*rizamo.APIError](err)
+	switch {
+	case !ok || ae.Status >= 500 || ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden:
+		relayError(w, 502, "rizamo_error", "Rizamo did not take it; check the conversation before trying again")
+	case ae.Status == http.StatusNotFound:
+		relayError(w, 404, "not_found", "Not found in this inbox")
+	case ae.Status == http.StatusConflict:
+		relayError(w, 409, "conflict", cmp.Or(ae.Message, "Rizamo refused it"))
+	case ae.Status == http.StatusTooManyRequests:
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(ae.RetryAfter.Seconds()))))
+		relayError(w, 429, "rate_limited", "Too many requests to Rizamo")
+	case slices.Contains(socialRelayCodes, ae.Code):
+		relayError(w, 422, ae.Code, cmp.Or(ae.Message, ae.Code))
+	default:
+		relayError(w, 422, "invalid_input", cmp.Or(ae.Message, "Rizamo refused it"))
+	}
+}
+
+// socialRelay serves the replies and moderation of Libredesk's social inboxes,
+// each with its inbox's bearer, and does them through Rizamo:
+// /social-relay/threads/{thread}/messages[/{message}[/like]]. Like /meta it is
+// for the private network only.
+func (s *Server) socialRelay(w http.ResponseWriter, r *http.Request) {
+	for _, header := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded"} {
+		if r.Header.Get(header) != "" {
+			relayError(w, 404, "not_found", "Resource not found")
+			return
+		}
+	}
+	ctx := r.Context()
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || token == "" {
+		relayError(w, 401, "invalid_token", "Invalid token")
+		return
+	}
+	// Looked up by hash, so timing tells nothing about the token.
+	row, err := s.st.GetRizamoInboxByBearer(ctx, auth.HashToken(token))
+	if errors.Is(err, store.ErrNotFound) || err == nil && row.Status != "active" {
+		relayError(w, 401, "invalid_token", "Invalid token: the inbox is not linked in Kuraka")
+		return
+	}
+	if err != nil {
+		s.log.Error("social relay inbox lookup failed", "error", err)
+		relayError(w, 500, "internal_error", "Kuraka could not read the inbox")
+		return
+	}
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, socialRelayPrefix+"/"), "/")
+	if len(parts) < 3 || len(parts) > 5 || parts[0] != "threads" || parts[1] == "" || parts[2] != "messages" ||
+		len(parts) >= 4 && parts[3] == "" || len(parts) == 5 && parts[4] != "like" {
+		relayError(w, 404, "not_found", "Unsupported request")
+		return
+	}
+	threadID, messageID := parts[1], ""
+	if len(parts) >= 4 {
+		messageID = parts[3]
+	}
+	var in struct {
+		Text           string `json:"text"`
+		IdempotencyKey string `json:"idempotency_key"`
+		RetryOf        string `json:"retry_of"`
+		Hidden         *bool  `json:"hidden"`
+		Liked          *bool  `json:"liked"`
+	}
+	if r.Method == http.MethodPost || r.Method == http.MethodPatch {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&in); err != nil {
+			relayError(w, 422, "invalid_input", "Invalid JSON body")
+			return
+		}
+	}
+	acc, err := s.st.GetRizamoAccount(ctx, row.AccountID)
+	if err != nil {
+		relayError(w, 500, "internal_error", "Kuraka could not read the inbox")
+		return
+	}
+	c, err := s.rizamoClient(ctx)
+	if err != nil {
+		relayError(w, 502, "rizamo_error", "Rizamo is not set up in Kuraka")
+		return
+	}
+	// The thread must be of this inbox's account and kind, as it is now.
+	detail, err := c.GetThread(ctx, threadID, 1, "")
+	if err != nil {
+		relayRizamoError(w, err)
+		return
+	}
+	thread := detail.Thread
+	if thread.ID != threadID || thread.AccountID != acc.AccountID || thread.ProfileID != acc.ProfileID || thread.Kind != row.Kind {
+		relayError(w, 404, "not_found", "Not found in this inbox")
+		return
+	}
+	var m rizamo.Message
+	switch {
+	case r.Method == http.MethodPost && len(parts) == 3:
+		limit := socialTextLimits[acc.Network]
+		switch {
+		case strings.TrimSpace(in.Text) == "" || in.IdempotencyKey == "" || len(in.IdempotencyKey) > 200 || len(in.RetryOf) > 200:
+			relayError(w, 422, "invalid_input", "A reply needs text and an idempotency key")
+			return
+		case utf8.RuneCountInString(in.Text) > limit:
+			relayError(w, 422, "text_too_long", fmt.Sprintf("A reply on %s has at most %d characters", acc.Network, limit))
+			return
+		}
+		if end, err := time.Parse(time.RFC3339, thread.ReplyWindowEndsAt); err == nil && !s.now().Before(end) {
+			relayError(w, 422, "window_closed", "The time to reply to this conversation has ended")
+			return
+		}
+		m, err = c.ReplyWithOptions(ctx, threadID, in.Text, in.RetryOf, in.IdempotencyKey)
+	case r.Method == http.MethodPatch && len(parts) == 4:
+		if in.Hidden == nil {
+			relayError(w, 422, "invalid_input", "hidden is required")
+			return
+		}
+		m, err = c.SetMessageHidden(ctx, threadID, messageID, *in.Hidden)
+	case r.Method == http.MethodDelete && len(parts) == 4:
+		var res rizamo.DeleteMessageResult
+		if res, err = c.DeleteMessage(ctx, threadID, messageID); err != nil {
+			relayRizamoError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"deleted": true, "thread_deleted": res.ThreadDeleted})
+		return
+	case r.Method == http.MethodPost && len(parts) == 5:
+		if in.Liked == nil || in.IdempotencyKey == "" || len(in.IdempotencyKey) > 200 {
+			relayError(w, 422, "invalid_input", "liked and an idempotency key are required")
+			return
+		}
+		m, err = c.SetMessageLiked(ctx, threadID, messageID, *in.Liked, in.IdempotencyKey)
+	default:
+		relayError(w, 404, "not_found", "Unsupported request")
+		return
+	}
+	if err != nil {
+		s.log.Warn("social relay call failed", "inbox_id", row.ID, "thread_id", threadID, "error", err)
+		relayRizamoError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"message": socialMessage(m, thread.Contact)})
 }

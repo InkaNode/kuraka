@@ -51,6 +51,7 @@ type fakeRizamo struct {
 	posts      map[string]rizamo.NetworkPost
 	activity   []rizamo.ActivityEvent // newest first
 	reads      []string               // "type since until"
+	moderated  []string               // "METHOD path key"
 }
 
 const rizamoSecret = "whsec_c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0IQ=="
@@ -136,7 +137,19 @@ func (f *fakeRizamo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, post)
+	case strings.HasPrefix(path, "/inbox/threads/") && strings.Contains(path, "/messages/"):
+		f.moderated = append(f.moderated, r.Method+" "+path+" "+r.Header.Get("Idempotency-Key"))
+		id := strings.Split(path, "/")[5]
+		switch {
+		case id == "msg_foreign":
+			fail(404, "No message")
+		case r.Method == "DELETE":
+			writeJSON(w, 200, map[string]any{"id": id, "threadDeleted": id == "msg_root"})
+		default:
+			writeJSON(w, 200, map[string]any{"id": id, "direction": "in", "hidden": in["hidden"] == true, "liked": in["liked"]})
+		}
 	case r.Method == "POST" && strings.HasPrefix(path, "/inbox/threads/"):
+		f.moderated = append(f.moderated, r.Method+" "+path+" "+r.Header.Get("Idempotency-Key"))
 		text := in["text"].(string)
 		if text == "late" {
 			fail(409, "The reply window has closed")
