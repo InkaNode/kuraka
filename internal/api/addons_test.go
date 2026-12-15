@@ -144,7 +144,7 @@ func TestAddonDisabledAndAdmin(t *testing.T) {
 		if len(row) != 3 || row["disabled"] != false || row["report"] != nil {
 			t.Fatal(row)
 		}
-		if app == "stalwart" && (len(supported) != 2 || supported["stalwart"] != "1.2" || supported["webui"] != "2.2") ||
+		if app == "stalwart" && (len(supported) != 2 || supported["stalwart"] != "1.3" || supported["webui"] != "2.3") ||
 			app == "desk" && (len(supported) != 1 || supported["libredesk"] != "2.10") {
 			t.Fatal(supported)
 		}
