@@ -174,7 +174,7 @@ export function socialSection(view, mine, notice) {
     }
     const open = () => connectDialog(view, notice, reload);
     mount(actions, h('div', {}, button({ label: t('social.connect'), icon: 'plus', variant: 'primary', onClick: open })));
-    if (view.socialReturn && !view.cache.socialReturned) {
+    if (view.socialReturn === 'return' && !view.cache.socialReturned) {
       view.cache.socialReturned = true;
       toast(t('social.returned'));
       open();

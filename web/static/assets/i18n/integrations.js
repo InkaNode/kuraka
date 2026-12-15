@@ -2,7 +2,12 @@ import { registerMessages } from '../core/i18n.js';
 
 registerMessages({
   es: {
-    'integrations.rizamo.intro': 'Conecta Instagram y Facebook Messenger sin verificar el negocio con Meta.',
+    'integrations.rizamo.intro': 'Conecta Instagram, Facebook Messenger y los comentarios, reseñas de Google y mensajes de Bluesky de otras redes, sin verificar el negocio con Meta.',
+    'integrations.rizamo.tenants': 'Clientes que pueden conectar cuentas',
+    'integrations.rizamo.tenantsHelp': 'Rizamo puede cobrar a tu equipo cada cuenta nueva que se conecta. Los administradores de los clientes marcados pueden conectar cuentas nuevas; los demás solo usan las que conectes tú. Volver a conectar una cuenta siempre está permitido.',
+    'integrations.rizamo.tenantOn': '{name} ya puede conectar cuentas.',
+    'integrations.rizamo.tenantOff': '{name} ya no puede conectar cuentas nuevas.',
+    'integrations.rizamo.noTenants': 'Todavía no hay clientes.',
     'integrations.rizamo.key': 'Clave de API de Rizamo',
     'integrations.rizamo.keyHelp': 'Créala en Rizamo > Developers > API keys, para todo el equipo. Se guarda cifrada y no se vuelve a mostrar.',
     'integrations.rizamo.keep': 'Puedes dejar vacío para mantener la actual: al guardar se vuelve a registrar el webhook.',
@@ -74,7 +79,12 @@ registerMessages({
     'integrations.provisionConflict': 'Este tenant ya tiene un helpdesk. Use su zip original, o bórrelo aquí y en el servidor (docker compose down -v, borra sus datos).',
   },
   en: {
-    'integrations.rizamo.intro': 'Connects Instagram and Facebook Messenger without verifying the business with Meta.',
+    'integrations.rizamo.intro': 'Connects Instagram, Facebook Messenger, and the comments, Google reviews and Bluesky messages of other networks, without verifying the business with Meta.',
+    'integrations.rizamo.tenants': 'Tenants that can connect accounts',
+    'integrations.rizamo.tenantsHelp': 'Rizamo may charge your team for each new account that connects. The admins of the tenants checked here can connect new accounts; the others only use the ones you connect. Connecting an account again is always allowed.',
+    'integrations.rizamo.tenantOn': '{name} can now connect accounts.',
+    'integrations.rizamo.tenantOff': '{name} can no longer connect new accounts.',
+    'integrations.rizamo.noTenants': 'There are no tenants yet.',
     'integrations.rizamo.key': 'Rizamo API key',
     'integrations.rizamo.keyHelp': 'Create it in Rizamo > Developers > API keys, for the whole team. It is stored encrypted and never shown again.',
     'integrations.rizamo.keep': 'Leave empty to keep the current one: saving registers the webhook again.',

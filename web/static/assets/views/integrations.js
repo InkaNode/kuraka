@@ -10,10 +10,32 @@ function rizamoCard(initial) {
   const heading = h('h2', { tabindex: -1 }, 'Rizamo');
   const status = h('div', { class: 'row gap-1', role: 'status', 'aria-live': 'polite' });
   const body = h('div', { class: 'stack gap-2' });
+  const tenantsBox = h('div', { class: 'stack gap-1' });
+
+  // Rizamo may bill each account that connects, to this team: the superadmin
+  // chooses the tenants whose admins may connect new ones.
+  async function drawTenants() {
+    let list;
+    try { list = await api('GET', '/rizamo/tenants'); }
+    catch (err) { mount(tenantsBox, errorBox(err)); return; }
+    mount(tenantsBox, h('h3', {}, t('integrations.rizamo.tenants')), h('p', { class: 'muted' }, t('integrations.rizamo.tenantsHelp')),
+      list.length ? list.map(tenant => checkbox({ label: tenant.name, checked: tenant.connect, onChange: async event => {
+        const box = event.currentTarget;
+        box.disabled = true;
+        try {
+          await api('PUT', `/rizamo/tenants/${encodeURIComponent(tenant.id)}`, { connect: box.checked });
+          toast(t(box.checked ? 'integrations.rizamo.tenantOn' : 'integrations.rizamo.tenantOff', { name: tenant.name }));
+        } catch (err) {
+          box.checked = !box.checked;
+          toast(errorMessage(err), 'danger');
+        } finally { box.disabled = false; }
+      } })) : h('p', { class: 'muted' }, t('integrations.rizamo.noTenants')));
+  }
 
   function draw(state, problem) {
     if (state.error) { mount(status); mount(body, errorBox(state.error)); return; }
     const { configured, webhook } = state;
+    if (configured) drawTenants(); else mount(tenantsBox);
     mount(status,
       badge(t(configured ? 'integrations.rizamo.configured' : 'integrations.rizamo.notConfigured'), configured ? 'ok' : 'neutral'),
       configured ? badge(t(webhook.registered ? 'integrations.rizamo.webhookOn' : 'integrations.rizamo.webhookOff'), webhook.registered ? 'ok' : 'warn') : null);
@@ -52,7 +74,7 @@ function rizamoCard(initial) {
   }
 
   draw(initial);
-  return card(h('div', { class: 'stack gap-2' }, heading, h('p', { class: 'muted' }, t('integrations.rizamo.intro')), status, body));
+  return card(h('div', { class: 'stack gap-2' }, heading, h('p', { class: 'muted' }, t('integrations.rizamo.intro')), status, body, tenantsBox));
 }
 
 export async function integrationsView(ctx) {
