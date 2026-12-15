@@ -216,6 +216,7 @@ func TestRizamoSocial(t *testing.T) {
 		t.Fatalf("no profile: %v", list)
 	}
 	ca.do("POST", base+"/connect", map[string]string{"network": "x"}, 422)
+	h.root.do("PUT", fmt.Sprintf("/rizamo/tenants/%d", a), map[string]bool{"connect": true}, 200)
 	got := object(t, ca.do("POST", base+"/connect", map[string]string{"network": "instagram"}, 200))
 	ca.do("POST", base+"/connect", map[string]string{"network": "facebook"}, 200)
 	if got["url"] != "https://app.rizamo.test/link/prof_1" || len(rz.profiles) != 2 || !strings.HasPrefix(rz.profiles[1].Name, "A (") ||

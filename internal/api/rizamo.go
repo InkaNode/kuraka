@@ -48,6 +48,8 @@ func (s *Server) rizamoRoutes(route func(string, string, bool, bool, endpoint)) 
 	route("DELETE /api/v1/rizamo", "rizamo.delete", false, true, s.deleteRizamo)
 	route("POST /api/v1/rizamo/test", "rizamo.test", false, true, s.testRizamo)
 	route("POST /api/v1/rizamo/webhook", "rizamo.webhook", false, true, s.registerRizamo)
+	route("GET /api/v1/rizamo/tenants", "rizamo.tenant.list", false, true, s.rizamoTenants)
+	route("PUT /api/v1/rizamo/tenants/{id}", "rizamo.tenant.update", false, true, s.setRizamoTenant)
 	route("GET /api/v1/domains/{id}/social", "social.list", false, false, s.socialChannels)
 	route("GET /api/v1/domains/{id}/social/accounts", "social.accounts", false, false, s.socialAccounts)
 	route("POST /api/v1/domains/{id}/social/connect", "social.connect", false, false, s.connectSocial)
@@ -441,6 +443,9 @@ func (s *Server) connectSocial(_ http.ResponseWriter, r *http.Request) (any, err
 			return nil, rizamoFailure("Rizamo connect link failed", err)
 		}
 		return map[string]any{"url": link.URL, "expires_at": link.ExpiresAt}, nil
+	}
+	if err := s.checkRizamoConnect(r, d.TenantID); err != nil {
+		return nil, err
 	}
 	profile, err := s.tenantProfile(r.Context(), c, d.TenantID, false)
 	if err != nil {

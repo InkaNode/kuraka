@@ -13,6 +13,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -31,12 +32,70 @@ var commentNetworks = []string{"instagram", "facebook", "threads", "linkedin", "
 
 var socialKinds = []string{"comment", "review", "dm"}
 
+var rizamoConnectOff = &apiError{status: 403, code: "rizamo_connect_off",
+	message: "Only the platform administrator connects new accounts for this tenant"}
+
 var socialAlreadyTaken = conflict("Account already linked to another domain")
 
 var socialKindErrors = map[string]error{
 	"disconnected": &apiError{status: 422, code: "account_disconnected", message: "The account is disconnected in Rizamo; reconnect it first"},
 	"billing":      &apiError{status: 422, code: "account_inactive", message: "The account is not active in Rizamo's billing"},
 	"capability":   &apiError{status: 422, code: "capability_missing", message: "The account cannot do this through Rizamo"},
+}
+
+// checkRizamoConnect lets a tenant admin connect new accounts only when the
+// superadmin allowed the tenant to: Rizamo bills accounts as they connect, to
+// the superadmin's team. Logging in again for an account is never billed.
+func (s *Server) checkRizamoConnect(r *http.Request, tenantID int64) error {
+	if state(r).principal.IsSuperadmin() {
+		return nil
+	}
+	allowed, err := s.st.RizamoConnect(r.Context(), tenantID)
+	if err == nil && !allowed {
+		err = rizamoConnectOff
+	}
+	return err
+}
+
+func (s *Server) rizamoTenants(_ http.ResponseWriter, r *http.Request) (any, error) {
+	tenants, err := s.st.ListTenants(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	allowed, err := s.st.RizamoConnectTenants(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]any, 0, len(tenants))
+	for _, t := range tenants {
+		out = append(out, map[string]any{"id": t.ID, "name": t.Name, "connect": slices.Contains(allowed, t.ID)})
+	}
+	return out, nil
+}
+
+func (s *Server) setRizamoTenant(_ http.ResponseWriter, r *http.Request) (any, error) {
+	id, err := pathID(r)
+	if err != nil {
+		return nil, err
+	}
+	var in struct {
+		Connect *bool `json:"connect"`
+	}
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	if in.Connect == nil {
+		return nil, invalid("connect")
+	}
+	t, err := s.st.GetTenant(r.Context(), id)
+	if err != nil {
+		return nil, err
+	}
+	state(r).detail = strconv.FormatBool(*in.Connect)
+	if err := s.st.SetRizamoConnect(r.Context(), t.ID, *in.Connect); err != nil {
+		return nil, err
+	}
+	return map[string]any{"id": t.ID, "name": t.Name, "connect": *in.Connect}, nil
 }
 
 // loginNetwork is where a person logs in for a network: Instagram's own login
@@ -115,7 +174,7 @@ func socialInboxJSON(in store.RizamoInbox) map[string]any {
 		"helpdesk_id": in.HelpdeskID, "inbox_id": in.InboxID, "status": in.Status, "created_at": in.CreatedAt}
 }
 
-// socialInboxes lists, per account, the domain's social inboxes and the kinds
+// socialInboxes lists, with whether the caller may connect new accounts, per account, the domain's social inboxes and the kinds
 // still possible: the accounts the caller may use that no other domain holds,
 // then this domain's accounts Rizamo did not return. Status is Rizamo's,
 // "missing" when Rizamo no longer has the account and "unknown" when Rizamo
@@ -192,6 +251,12 @@ func (s *Server) socialInboxes(_ http.ResponseWriter, r *http.Request) (any, err
 		}
 	}
 
+	canConnect := super
+	if !super {
+		if canConnect, err = s.st.RizamoConnect(ctx, d.TenantID); err != nil {
+			return nil, err
+		}
+	}
 	out := make([]any, 0)
 	seen := map[string]bool{}
 	for _, a := range accounts {
@@ -234,7 +299,7 @@ func (s *Server) socialInboxes(_ http.ResponseWriter, r *http.Request) (any, err
 			"status": status, "bot_replies": a.Network == "telegram", "meta_inbox": metaInbox[id],
 			"kinds": []any{}, "inboxes": own[id]})
 	}
-	return out, nil
+	return map[string]any{"can_connect": canConnect, "accounts": out}, nil
 }
 
 // refused tells a request Libredesk answered with a refusal, which made nothing.

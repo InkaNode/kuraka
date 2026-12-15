@@ -31,3 +31,9 @@ CREATE TABLE rizamo_inboxes (
 CREATE UNIQUE INDEX rizamo_inboxes_helpdesk_inbox ON rizamo_inboxes(helpdesk_id, inbox_id) WHERE inbox_id > 0;
 CREATE INDEX rizamo_inboxes_domain_id ON rizamo_inboxes(domain_id);
 CREATE INDEX rizamo_inboxes_helpdesk_id ON rizamo_inboxes(helpdesk_id);
+
+-- Tenants whose admins may connect new Rizamo accounts, which Rizamo may bill.
+CREATE TABLE rizamo_connect (
+    tenant_id INTEGER PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL
+);

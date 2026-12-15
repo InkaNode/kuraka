@@ -374,3 +374,39 @@ func (s *Store) PruneRizamoAccount(ctx context.Context, accountID string) error 
 		AND NOT EXISTS (SELECT 1 FROM rizamo_inboxes WHERE account_id = ?)`, accountID, accountID)
 	return storeError("prune rizamo account", err)
 }
+
+// RizamoConnect tells whether the tenant's admins may connect new accounts.
+func (s *Store) RizamoConnect(ctx context.Context, tenantID int64) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rizamo_connect WHERE tenant_id = ?`, tenantID).Scan(&n)
+	return n > 0, storeError("get rizamo connect", err)
+}
+
+// RizamoConnectTenants lists the tenants whose admins may connect new accounts.
+func (s *Store) RizamoConnectTenants(ctx context.Context) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT tenant_id FROM rizamo_connect ORDER BY tenant_id`)
+	if err != nil {
+		return nil, storeError("list rizamo connect", err)
+	}
+	defer rows.Close()
+	out := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, storeError("list rizamo connect", err)
+		}
+		out = append(out, id)
+	}
+	return out, storeError("list rizamo connect", rows.Err())
+}
+
+func (s *Store) SetRizamoConnect(ctx context.Context, tenantID int64, allowed bool) error {
+	var err error
+	if allowed {
+		_, err = s.db.ExecContext(ctx, `INSERT INTO rizamo_connect(tenant_id, created_at) VALUES (?, ?)
+			ON CONFLICT(tenant_id) DO NOTHING`, tenantID, creationTime(time.Time{}).Unix())
+	} else {
+		_, err = s.db.ExecContext(ctx, `DELETE FROM rizamo_connect WHERE tenant_id = ?`, tenantID)
+	}
+	return storeError("set rizamo connect", err)
+}

@@ -70,6 +70,12 @@ func socialKindsOf(account map[string]any) string {
 	return strings.Join(out, " ")
 }
 
+func socialList(t *testing.T, body []byte) []map[string]any {
+	t.Helper()
+	raw, _ := json.Marshal(object(t, body)["accounts"])
+	return array(t, raw)
+}
+
 func socialAccountIn(t *testing.T, list []map[string]any, id string) map[string]any {
 	t.Helper()
 	for _, a := range list {
@@ -99,11 +105,29 @@ func TestRizamoSocialInboxes(t *testing.T) {
 	}
 
 	// Without a key the list is empty and nothing can be made.
-	if list := array(t, ca.do("GET", base+"/inboxes", nil, 200)); len(list) != 0 {
+	if list := socialList(t, ca.do("GET", base+"/inboxes", nil, 200)); len(list) != 0 {
 		t.Fatalf("unconfigured list: %v", list)
 	}
 	assertCode(t, create(ca, base, "acc_ig", "comment", ha, 409), "rizamo_not_configured")
 	h.root.do("PUT", "/rizamo", map[string]string{"api_key": "rz_live_good"}, 200)
+
+	// Connecting new accounts, which Rizamo may bill, waits for the superadmin.
+	assertCode(t, ca.do("POST", base+"/connect", map[string]string{"network": "google"}, 403), "rizamo_connect_off")
+	if got := object(t, ca.do("GET", base+"/inboxes", nil, 200)); got["can_connect"] != false {
+		t.Fatalf("can_connect: %v", got)
+	}
+	tenantPath := fmt.Sprintf("/rizamo/tenants/%d", a)
+	ca.do("PUT", tenantPath, map[string]bool{"connect": true}, 403)
+	ca.do("GET", "/rizamo/tenants", nil, 403)
+	h.root.do("PUT", tenantPath, map[string]any{}, 422)
+	h.root.do("PUT", "/rizamo/tenants/999", map[string]bool{"connect": true}, 404)
+	h.root.do("PUT", tenantPath, map[string]bool{"connect": true}, 200)
+	if list := array(t, h.root.do("GET", "/rizamo/tenants", nil, 200)); len(list) < 2 || list[0]["connect"] != true || list[1]["connect"] != false {
+		t.Fatalf("tenants: %v", list)
+	}
+	if got := object(t, ca.do("GET", base+"/inboxes", nil, 200)); got["can_connect"] != true {
+		t.Fatalf("can_connect: %v", got)
+	}
 
 	// New logins: every network but X and Pinterest; Instagram through Facebook.
 	for network, login := range map[string]string{"google": "google", "telegram": "telegram", "instagram": "facebook", "bluesky": "bluesky"} {
@@ -128,7 +152,7 @@ func TestRizamoSocialInboxes(t *testing.T) {
 	}
 
 	// Each account offers the kinds its network has, and says why one is not possible.
-	list := array(t, ca.do("GET", base+"/inboxes", nil, 200))
+	list := socialList(t, ca.do("GET", base+"/inboxes", nil, 200))
 	if len(list) != 6 || list[0]["id"] != "acc_ig" || list[0]["profile_id"] != nil {
 		t.Fatalf("own accounts: %v", list)
 	}
@@ -142,11 +166,12 @@ func TestRizamoSocialInboxes(t *testing.T) {
 		g["reconnect_by"] != "2027-01-01T00:00:00Z" || tg["bot_replies"] != true || ig["bot_replies"] != false || ig["meta_inbox"] != nil {
 		t.Fatalf("account fields: %v %v %v", ig, g, tg)
 	}
-	if all := array(t, h.root.do("GET", base+"/inboxes", nil, 200)); len(all) != 7 || socialAccountIn(t, all, "acc_other")["profile_name"] != "Default" {
+	if all := socialList(t, h.root.do("GET", base+"/inboxes", nil, 200)); len(all) != 7 || socialAccountIn(t, all, "acc_other")["profile_name"] != "Default" {
 		t.Fatalf("superadmin accounts: %v", all)
 	}
 
-	// Reconnecting renews the account's own login.
+	// Reconnecting renews the account's own login, and is never billed.
+	h.root.do("PUT", tenantPath, map[string]bool{"connect": false}, 200)
 	ca.do("POST", base+"/connect", map[string]string{"account_id": "acc_g"}, 200)
 	if rz.network != "google" || rz.connection != "conn_g" {
 		t.Fatalf("reconnect google: %q %q", rz.network, rz.connection)
@@ -208,7 +233,7 @@ func TestRizamoSocialInboxes(t *testing.T) {
 
 	// Another domain cannot take the account, nor see it.
 	assertCode(t, create(h.root, baseB, "acc_ig", "comment", hb, 409), "conflict")
-	if all := array(t, h.root.do("GET", baseB+"/inboxes", nil, 200)); slices.ContainsFunc(all, func(a map[string]any) bool { return a["id"] == "acc_ig" }) {
+	if all := socialList(t, h.root.do("GET", baseB+"/inboxes", nil, 200)); slices.ContainsFunc(all, func(a map[string]any) bool { return a["id"] == "acc_ig" }) {
 		t.Fatalf("taken account listed: %v", all)
 	}
 
@@ -221,7 +246,7 @@ func TestRizamoSocialInboxes(t *testing.T) {
 	fs.refuse = false
 	review := object(t, create(ca, base, "acc_g", "review", ha, 201))
 
-	list = array(t, ca.do("GET", base+"/inboxes", nil, 200))
+	list = socialList(t, ca.do("GET", base+"/inboxes", nil, 200))
 	ig := socialAccountIn(t, list, "acc_ig")
 	if socialKindsOf(ig) != "comment:false:exists" || len(ig["inboxes"].([]any)) != 1 || ig["meta_inbox"].(map[string]any)["name"] != "IG DM" {
 		t.Fatalf("listed: %v", ig)
@@ -229,7 +254,7 @@ func TestRizamoSocialInboxes(t *testing.T) {
 
 	// An account Rizamo lost still shows its inboxes.
 	rz.accounts = slices.DeleteFunc(rz.accounts, func(a rizamo.Account) bool { return a.ID == "acc_g" })
-	if g := socialAccountIn(t, array(t, ca.do("GET", base+"/inboxes", nil, 200)), "acc_g"); g["status"] != "missing" || len(g["inboxes"].([]any)) != 1 {
+	if g := socialAccountIn(t, socialList(t, ca.do("GET", base+"/inboxes", nil, 200)), "acc_g"); g["status"] != "missing" || len(g["inboxes"].([]any)) != 1 {
 		t.Fatalf("missing account: %v", g)
 	}
 
