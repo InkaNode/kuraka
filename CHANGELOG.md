@@ -20,7 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - **Helpdesk update**: social inboxes need the new Libredesk image and its relay setting. **System > Updates** offers both for every helpdesk.
-- **Webmail on Stalwart WebUI 2.3.0**: the webmail moves to WebUI 2.3.0 and keeps Kuraka's branding and the menu for Kuraka-managed views. **System > Updates** offers it.
+- **Webmail on Stalwart WebUI 2.3.0**: the webmail moves to WebUI 2.3.0 and keeps Kuraka's branding, the menu for Kuraka-managed views and the Spanish translation, now including bookings and polls. **System > Updates** offers it.
 - **Rizamo webhook**: it now also receives replies and reviews. Kuraka replaces the old webhook when it starts, and every 15 minutes fetches events the webhook missed.
 
 ## [0.5.5] - 2026-12-13

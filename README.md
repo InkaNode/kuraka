@@ -88,7 +88,7 @@ This release merges conversations and brings comments, Google reviews and Bluesk
 
 #### Deployment
 
-- Move the webmail to Stalwart WebUI 2.3.0 with Kuraka's branding and views menu.
+- Move the webmail to Stalwart WebUI 2.3.0 with Kuraka's branding, views menu and Spanish translation.
 - Add `LIBREDESK_SOCIAL__RELAY_URL` to helpdesk bundles. **System > Updates** applies it with the new Libredesk image (settings version 2).
 - Block `/social-relay` on the panel host in `deploy/Caddyfile`.
 
