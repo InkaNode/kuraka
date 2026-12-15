@@ -1,0 +1,799 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CroaBeast <66433837+CroaBeast@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 00:47:25 -0500
+Subject: [PATCH] feat(inboxes): searchable inbox switcher with several
+ inboxes, rename and icons
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Kuraka-Severity: normal
+Kuraka-Missing-En: The inbox switcher shows one inbox at a time, without search, and inboxes cannot be renamed from it.
+Kuraka-Missing-Es: El selector de buzones muestra un buzón a la vez, sin buscador, y no permite cambiarles el nombre.
+Kuraka-Adds-En: The inbox switcher searches inboxes, shows several at once, groups them by client and type with network icons, renames them and links to their settings.
+Kuraka-Adds-Es: El selector de buzones busca, muestra varios a la vez, los agrupa por cliente y tipo con el icono de cada red, les cambia el nombre y lleva a su configuración.
+---
+ cmd/handlers.go                               |   1 +
+ cmd/inboxes.go                                |  29 ++
+ frontend/apps/main/src/api/index.js           |   2 +
+ .../main/src/components/icons/InboxIcon.vue   |  39 +++
+ .../main/src/components/icons/NetworkIcon.vue |  39 +++
+ .../sidebar/KurakaInboxSwitcher.vue           | 273 ++++++++++++++----
+ frontend/apps/main/src/stores/conversation.js |  26 +-
+ .../main/src/utils/kuraka-inbox-groups.js     |  28 ++
+ .../src/utils/kuraka-inbox-groups.test.js     |  23 +-
+ .../main/src/views/admin/inbox/InboxList.vue  |  15 +
+ i18n/en-US.json                               |  19 ++
+ i18n/es-ES.json                               |  19 ++
+ internal/inbox/inbox.go                       |  14 +
+ internal/inbox/queries.sql                    |   3 +
+ 14 files changed, 468 insertions(+), 62 deletions(-)
+ create mode 100644 frontend/apps/main/src/components/icons/InboxIcon.vue
+ create mode 100644 frontend/apps/main/src/components/icons/NetworkIcon.vue
+
+diff --git a/cmd/handlers.go b/cmd/handlers.go
+index 1a0fba2d..6d2ef951 100644
+--- a/cmd/handlers.go
++++ b/cmd/handlers.go
+@@ -201,6 +201,7 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
+ 	g.PUT("/api/v1/inboxes/{id}", perm(handleUpdateInbox, "inboxes:manage"))
+ 	g.DELETE("/api/v1/inboxes/{id}", perm(handleDeleteInbox, "inboxes:manage"))
+ 	g.PUT("/api/v1/inboxes/{id}/client-domain", perm(handleSetInboxClientDomain, "inboxes:manage"))
++	g.PUT("/api/v1/inboxes/{id}/name", perm(handleRenameInbox, "inboxes:manage"))
+ 	g.POST("/api/v1/inboxes/{id}/aliases/verify", perm(handleVerifySendForInboxAlias, "inboxes:manage"))
+ 
+ 	// OAuth endpoints for email inboxes.
+diff --git a/cmd/inboxes.go b/cmd/inboxes.go
+index 85bb8912..f3313fe2 100644
+--- a/cmd/inboxes.go
++++ b/cmd/inboxes.go
+@@ -409,6 +409,35 @@ func handleSetInboxClientDomain(r *fastglue.Request) error {
+ 	return r.SendEnvelope(true)
+ }
+ 
++// handleRenameInbox changes only an inbox's name. Kuraka: the inbox switcher renames
++// inboxes without sending their whole config back.
++func handleRenameInbox(r *fastglue.Request) error {
++	var (
++		app   = r.Context.(*App)
++		id, _ = strconv.Atoi(r.RequestCtx.UserValue("id").(string))
++		req   struct {
++			Name string `json:"name"`
++		}
++	)
++	if err := r.Decode(&req, "json"); err != nil {
++		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("errors.parsingRequest"), err.Error(), envelope.InputError)
++	}
++	name := strings.TrimSpace(req.Name)
++	if name == "" {
++		return sendErrorEnvelope(r, envelope.NewError(envelope.InputError, app.i18n.Ts("globals.messages.empty", "name", "name"), nil))
++	}
++	if utf8.RuneCountInString(name) > 140 {
++		return sendErrorEnvelope(r, envelope.NewError(envelope.InputError, app.i18n.T("kuraka.inboxNameTooLong"), nil))
++	}
++	if err := app.inbox.Rename(id, name); err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++	if err := reloadInbox(app, id); err != nil {
++		app.lo.Error("error reloading inbox", "id", id, "error", err)
++	}
++	return r.SendEnvelope(map[string]string{"name": name})
++}
++
+ // handleVerifySendForInboxAlias starts send-as verification for an inbox alias.
+ func handleVerifySendForInboxAlias(r *fastglue.Request) error {
+ 	app := r.Context.(*App)
+diff --git a/frontend/apps/main/src/api/index.js b/frontend/apps/main/src/api/index.js
+index 2fec02c0..e8379528 100644
+--- a/frontend/apps/main/src/api/index.js
++++ b/frontend/apps/main/src/api/index.js
+@@ -428,6 +428,7 @@ const createInbox = (data) =>
+ const getInboxes = () => http.get('/api/v1/inboxes')
+ const getInbox = (id) => http.get(`/api/v1/inboxes/${id}`)
+ const toggleInbox = (id) => http.put(`/api/v1/inboxes/${id}/toggle`)
++const renameInbox = (id, name) => http.put(`/api/v1/inboxes/${id}/name`, { name })
+ const updateInbox = (id, data) =>
+   http.put(`/api/v1/inboxes/${id}`, data, {
+     headers: {
+@@ -772,6 +773,7 @@ export default {
+   updateInbox,
+   deleteInbox,
+   toggleInbox,
++  renameInbox,
+   verifyInboxAlias,
+   getWhatsAppTemplates,
+   getWhatsAppTemplate,
+diff --git a/frontend/apps/main/src/components/icons/InboxIcon.vue b/frontend/apps/main/src/components/icons/InboxIcon.vue
+new file mode 100644
+index 00000000..785cc018
+--- /dev/null
++++ b/frontend/apps/main/src/components/icons/InboxIcon.vue
+@@ -0,0 +1,39 @@
++<template>
++  <!-- Kuraka: an inbox's icon. Social inboxes show their network's mark with a small
++       sign of what they receive: comments, reviews or direct messages. -->
++  <span class="relative inline-flex shrink-0" :title="label" aria-hidden="true">
++    <NetworkIcon v-if="network" :network="network" class="size-4" />
++    <component :is="CHANNEL_ICONS[inbox.channel] || Mail" v-else class="size-4" />
++    <span
++      v-if="KindIcon"
++      class="absolute -bottom-1 -right-1.5 flex size-3 items-center justify-center rounded-full bg-popover text-foreground ring-1 ring-border"
++      aria-hidden="true"
++    >
++      <component :is="KindIcon" class="size-2" :stroke-width="3" />
++    </span>
++  </span>
++</template>
++
++<script setup>
++import { computed } from 'vue'
++import { useI18n } from 'vue-i18n'
++import { Mail, MessageCircle, Send, Star } from 'lucide-vue-next'
++import NetworkIcon from './NetworkIcon.vue'
++import { CHANNEL_ICONS } from '@main/constants/channelIcons.js'
++import { SOCIAL_NETWORKS, inboxKind } from '@main/utils/kuraka-inbox-groups'
++
++const props = defineProps({ inbox: { type: Object, required: true } })
++const { t } = useI18n()
++
++const KIND_ICONS = { comment: MessageCircle, review: Star, dm: Send, messenger: Send, instagram: Send }
++
++const kind = computed(() => inboxKind(props.inbox).kind)
++// Meta's Instagram and Messenger inboxes are direct messages too.
++const network = computed(() =>
++  props.inbox.channel === 'social' ? props.inbox.config?.network || '' : props.inbox.channel === 'instagram' ? 'instagram' : ''
++)
++const KindIcon = computed(() => (props.inbox.channel === 'social' || props.inbox.channel === 'instagram' ? KIND_ICONS[kind.value] : null))
++const label = computed(() =>
++  [SOCIAL_NETWORKS[network.value], t(`kuraka.inboxKind_${kind.value}`)].filter(Boolean).join(' · ')
++)
++</script>
+diff --git a/frontend/apps/main/src/components/icons/NetworkIcon.vue b/frontend/apps/main/src/components/icons/NetworkIcon.vue
+new file mode 100644
+index 00000000..2e6aea89
+--- /dev/null
++++ b/frontend/apps/main/src/components/icons/NetworkIcon.vue
+@@ -0,0 +1,39 @@
++<template>
++  <svg
++    v-if="path"
++    xmlns="http://www.w3.org/2000/svg"
++    viewBox="0 0 24 24"
++    fill="currentColor"
++    width="24"
++    height="24"
++    role="img"
++    :aria-label="label"
++  >
++    <path :d="path" />
++  </svg>
++  <Linkedin v-else-if="network === 'linkedin'" role="img" :aria-label="label" />
++  <Share2 v-else role="img" :aria-label="label" />
++</template>
++
++<script setup>
++// Kuraka: a social network's mark. Paths from Simple Icons (CC0); LinkedIn is not
++// in Simple Icons, so it uses Lucide's.
++import { computed } from 'vue'
++import { Linkedin, Share2 } from 'lucide-vue-next'
++import { SOCIAL_NETWORKS } from '@main/utils/kuraka-inbox-groups'
++
++const PATHS = {
++  facebook: 'M9.101 23.691v-7.98H6.627v-3.667h2.474v-1.58c0-4.085 1.848-5.978 5.858-5.978.401 0 .955.042 1.468.103a8.68 8.68 0 0 1 1.141.195v3.325a8.623 8.623 0 0 0-.653-.036 26.805 26.805 0 0 0-.733-.009c-.707 0-1.259.096-1.675.309a1.686 1.686 0 0 0-.679.622c-.258.42-.374.995-.374 1.752v1.297h3.919l-.386 2.103-.287 1.564h-3.246v8.245C19.396 23.238 24 18.179 24 12.044c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.628 3.874 10.35 9.101 11.647Z',
++  tiktok: 'M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.15 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z',
++  youtube: 'M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z',
++  threads: 'M18.263 11.097c-.03-3.486-1.92-5.586-5.111-5.586-2.13 0-3.922.963-4.863 2.499l2.062 1.438c.535-.843 1.272-1.543 2.628-1.543 1.528 0 2.318.85 2.544 2.431a15 15 0 0 0-2.236-.173c-4.125 0-6.068 1.867-6.068 4.336s1.943 3.99 4.804 3.99c3.139 0 5.013-2.115 5.781-4.735.798.361 1.348 1.204 1.348 2.47 0 3.387-3.907 5.232-7.22 5.232-4.885 0-8.077-3.207-8.077-8.424 0-6.392 4.223-10.487 9.9-10.487 3.808 0 5.69 1.671 6.97 3.914l2.108-1.475C21.44 2.078 18.331 0 13.663 0 6.227 0 1.168 5.277 1.168 12.934c0 7 4.953 11.066 10.856 11.066 4.878 0 9.809-2.846 9.809-7.716 0-2.545-1.46-4.231-3.569-5.187m-6.33 4.855c-1.077 0-2.026-.512-2.026-1.453 0-1.483 1.822-1.934 3.606-1.934.678 0 1.34.045 1.927.173-.422 1.927-1.671 3.215-3.508 3.214Z',
++  google: 'M12.48 10.92v3.28h7.84c-.24 1.84-.853 3.187-1.787 4.133-1.147 1.147-2.933 2.4-6.053 2.4-4.827 0-8.6-3.893-8.6-8.72s3.773-8.72 8.6-8.72c2.6 0 4.507 1.027 5.907 2.347l2.307-2.307C18.747 1.44 16.133 0 12.48 0 5.867 0 .307 5.387.307 12s5.56 12 12.173 12c3.573 0 6.267-1.173 8.373-3.36 2.16-2.16 2.84-5.213 2.84-7.667 0-.76-.053-1.467-.173-2.053H12.48z',
++  bluesky: 'M5.202 2.857C7.954 4.922 10.913 9.11 12 11.358c1.087-2.247 4.046-6.436 6.798-8.501C20.783 1.366 24 .213 24 3.883c0 .732-.42 6.156-.667 7.037-.856 3.061-3.978 3.842-6.755 3.37 4.854.826 6.089 3.562 3.422 6.299-5.065 5.196-7.28-1.304-7.847-2.97-.104-.305-.152-.448-.153-.327 0-.121-.05.022-.153.327-.568 1.666-2.782 8.166-7.847 2.97-2.667-2.737-1.432-5.473 3.422-6.3-2.777.473-5.899-.308-6.755-3.369C.42 10.04 0 4.615 0 3.883c0-3.67 3.217-2.517 5.202-1.026',
++  telegram: 'M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.056 0zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.48.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z',
++  instagram: 'M7.0301.084c-1.2768.0602-2.1487.264-2.911.5634-.7888.3075-1.4575.72-2.1228 1.3877-.6652.6677-1.075 1.3368-1.3802 2.127-.2954.7638-.4956 1.6365-.552 2.914-.0564 1.2775-.0689 1.6882-.0626 4.947.0062 3.2586.0206 3.6671.0825 4.9473.061 1.2765.264 2.1482.5635 2.9107.308.7889.72 1.4573 1.388 2.1228.6679.6655 1.3365 1.0743 2.1285 1.38.7632.295 1.6361.4961 2.9134.552 1.2773.056 1.6884.069 4.9462.0627 3.2578-.0062 3.668-.0207 4.9478-.0814 1.28-.0607 2.147-.2652 2.9098-.5633.7889-.3086 1.4578-.72 2.1228-1.3881.665-.6682 1.0745-1.3378 1.3795-2.1284.2957-.7632.4966-1.636.552-2.9124.056-1.2809.0692-1.6898.063-4.948-.0063-3.2583-.021-3.6668-.0817-4.9465-.0607-1.2797-.264-2.1487-.5633-2.9117-.3084-.7889-.72-1.4568-1.3876-2.1228C21.2982 1.33 20.628.9208 19.8378.6165 19.074.321 18.2017.1197 16.9244.0645 15.6471.0093 15.236-.005 11.977.0014 8.718.0076 8.31.0215 7.0301.0839m.1402 21.6932c-1.17-.0509-1.8053-.2453-2.2287-.408-.5606-.216-.96-.4771-1.3819-.895-.422-.4178-.6811-.8186-.9-1.378-.1644-.4234-.3624-1.058-.4171-2.228-.0595-1.2645-.072-1.6442-.079-4.848-.007-3.2037.0053-3.583.0607-4.848.05-1.169.2456-1.805.408-2.2282.216-.5613.4762-.96.895-1.3816.4188-.4217.8184-.6814 1.3783-.9003.423-.1651 1.0575-.3614 2.227-.4171 1.2655-.06 1.6447-.072 4.848-.079 3.2033-.007 3.5835.005 4.8495.0608 1.169.0508 1.8053.2445 2.228.408.5608.216.96.4754 1.3816.895.4217.4194.6816.8176.9005 1.3787.1653.4217.3617 1.056.4169 2.2263.0602 1.2655.0739 1.645.0796 4.848.0058 3.203-.0055 3.5834-.061 4.848-.051 1.17-.245 1.8055-.408 2.2294-.216.5604-.4763.96-.8954 1.3814-.419.4215-.8181.6811-1.3783.9-.4224.1649-1.0577.3617-2.2262.4174-1.2656.0595-1.6448.072-4.8493.079-3.2045.007-3.5825-.006-4.848-.0608M16.953 5.5864A1.44 1.44 0 1 0 18.39 4.144a1.44 1.44 0 0 0-1.437 1.4424M5.8385 12.012c.0067 3.4032 2.7706 6.1557 6.173 6.1493 3.4026-.0065 6.157-2.7701 6.1506-6.1733-.0065-3.4032-2.771-6.1565-6.174-6.1498-3.403.0067-6.156 2.771-6.1496 6.1738M8 12.0077a4 4 0 1 1 4.008 3.9921A3.9996 3.9996 0 0 1 8 12.0077'
++}
++
++const props = defineProps({ network: { type: String, default: '' } })
++const path = computed(() => PATHS[props.network] || '')
++const label = computed(() => SOCIAL_NETWORKS[props.network] || props.network)
++</script>
+diff --git a/frontend/apps/main/src/components/sidebar/KurakaInboxSwitcher.vue b/frontend/apps/main/src/components/sidebar/KurakaInboxSwitcher.vue
+index 1a062b07..3393d336 100644
+--- a/frontend/apps/main/src/components/sidebar/KurakaInboxSwitcher.vue
++++ b/frontend/apps/main/src/components/sidebar/KurakaInboxSwitcher.vue
+@@ -17,90 +17,255 @@
+       </TooltipContent>
+     </Tooltip>
+ 
+-    <DropdownMenu v-else>
+-      <DropdownMenuTrigger as-child>
++    <Popover v-else v-model:open="open">
++      <PopoverTrigger as-child>
+         <button
+           type="button"
+           :aria-label="t('kuraka.switchInbox')"
+           class="flex h-10 w-full items-center gap-2 rounded-md border border-border px-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0 text-left text-sm transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+         >
+-          <Mail class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+-          <span class="min-w-0 flex-1 truncate group-data-[collapsible=icon]:hidden">{{ active?.name ?? t('kuraka.allInboxes') }}</span>
+-          <span v-if="!active" class="text-xs tabular-nums text-muted-foreground group-data-[collapsible=icon]:hidden">{{ inboxes.length }}</span>
++          <InboxIcon v-if="activeInbox" :inbox="activeInbox" class="text-muted-foreground" />
++          <component :is="selected.length ? Inbox : Mail" v-else class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
++          <span class="min-w-0 flex-1 truncate group-data-[collapsible=icon]:hidden">{{ summary }}</span>
++          <span v-if="!selected.length" class="text-xs tabular-nums text-muted-foreground group-data-[collapsible=icon]:hidden">{{ inboxes.length }}</span>
+           <ChevronsUpDown class="size-3.5 shrink-0 opacity-50 group-data-[collapsible=icon]:hidden" aria-hidden="true" />
+         </button>
+-      </DropdownMenuTrigger>
+-      <DropdownMenuContent align="start" class="max-h-[70vh] w-64 overflow-y-auto">
+-        <DropdownMenuRadioGroup
+-          :model-value="conversationStore.activeInboxID"
+-          @update:model-value="conversationStore.setActiveInbox"
+-        >
+-          <DropdownMenuRadioItem value="">
+-            {{ t('kuraka.allInboxes') }}
+-            <span class="ml-auto pl-2 text-xs tabular-nums text-muted-foreground">{{ inboxes.length }}</span>
+-          </DropdownMenuRadioItem>
+-          <template v-for="group in groups" :key="group.domain">
+-            <DropdownMenuSeparator />
+-            <DropdownMenuLabel class="flex items-center text-xs font-medium text-muted-foreground">
+-              <span class="truncate">{{ group.domain || t('kuraka.otherInboxes') }}</span>
+-              <span class="ml-auto pl-2 tabular-nums">{{ group.inboxes.length }}</span>
+-            </DropdownMenuLabel>
+-            <DropdownMenuRadioItem
++      </PopoverTrigger>
++      <PopoverContent align="start" class="w-80 p-0">
++        <div class="relative border-b border-border p-2">
++          <Search class="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
++          <Input
++            v-model="query"
++            type="search"
++            class="h-8 pl-8"
++            :placeholder="t('kuraka.inboxSearch')"
++            :aria-label="t('kuraka.inboxSearch')"
++          />
++        </div>
++
++        <div class="max-h-[60vh] overflow-y-auto p-1">
++          <button
++            v-if="!query"
++            type="button"
++            class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
++            :aria-pressed="!selected.length"
++            @click="choose([])"
++          >
++            <Check class="size-4 shrink-0" :class="selected.length ? 'invisible' : ''" aria-hidden="true" />
++            <span class="flex-1">{{ t('kuraka.allInboxes') }}</span>
++            <span class="text-xs tabular-nums text-muted-foreground">{{ inboxes.length }}</span>
++          </button>
++
++          <section
++            v-for="(group, gi) in shown"
++            :key="group.domain"
++            class="mt-1"
++            :class="gi || !query ? 'mt-2 border-t border-border pt-1' : ''"
++            :aria-label="group.domain || t('kuraka.otherInboxes')"
++          >
++            <div class="flex items-center gap-2 px-2 pb-1 pt-2 text-xs font-medium text-muted-foreground">
++              <Checkbox
++                :checked="groupState(group)"
++                :aria-label="t('kuraka.inboxSelectGroup', { domain: group.domain || t('kuraka.otherInboxes') })"
++                @update:checked="toggleGroup(group)"
++              />
++              <span class="min-w-0 flex-1 truncate">{{ group.domain || t('kuraka.otherInboxes') }}</span>
++              <span class="tabular-nums">{{ group.inboxes.length }}</span>
++            </div>
++            <div
+               v-for="inbox in group.inboxes"
+               :key="inbox.id"
+-              :value="String(inbox.id)"
++              class="group/row flex items-center gap-2 rounded-md px-2 py-1 hover:bg-accent"
+             >
+-              <span class="flex min-w-0 items-center gap-2">
+-                <component :is="CHANNEL_ICONS[inbox.channel] || Mail" class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+-                <span class="flex min-w-0 flex-col">
++              <Checkbox
++                :checked="isSelected(inbox)"
++                :aria-label="inbox.name"
++                @update:checked="toggle(inbox)"
++              />
++              <Input
++                v-if="editingID === inbox.id"
++                ref="nameInput"
++                v-model="draft"
++                class="h-8 flex-1"
++                maxlength="140"
++                :aria-label="t('kuraka.inboxRename')"
++                @keydown.enter.prevent="saveName(inbox)"
++                @keydown.esc.stop.prevent="editingID = null"
++                @blur="saveName(inbox)"
++              />
++              <button
++                v-else
++                type="button"
++                class="flex min-w-0 flex-1 items-center gap-2 py-0.5 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
++                :title="t('kuraka.inboxOnly')"
++                @click="choose([inbox.id])"
++              >
++                <InboxIcon :inbox="inbox" class="text-muted-foreground" />
++                <span class="ms-0.5 flex min-w-0 flex-col">
+                   <span class="truncate">{{ inbox.name }}</span>
+-                  <span v-if="inbox.email" class="truncate text-xs text-muted-foreground">{{ inbox.email }}</span>
++                  <span class="truncate text-xs text-muted-foreground">{{ secondLine(inbox) }}</span>
+                 </span>
+-              </span>
+-            </DropdownMenuRadioItem>
+-          </template>
+-        </DropdownMenuRadioGroup>
+-      </DropdownMenuContent>
+-    </DropdownMenu>
++              </button>
++              <button
++                v-if="canManage && editingID !== inbox.id"
++                type="button"
++                class="rounded-sm p-1 text-muted-foreground opacity-0 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/row:opacity-100"
++                :aria-label="`${t('kuraka.inboxRename')}: ${inbox.name}`"
++                @click="startEdit(inbox)"
++              >
++                <Pencil class="size-3.5" aria-hidden="true" />
++              </button>
++            </div>
++          </section>
++
++          <p v-if="!shown.length" class="px-2 py-6 text-center text-sm text-muted-foreground" role="status">
++            {{ t('kuraka.inboxNoMatch', { query }) }}
++          </p>
++        </div>
++
++        <div v-if="canManage" class="border-t border-border p-1">
++          <RouterLink
++            :to="{ name: 'inbox-list' }"
++            class="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
++            @click="open = false"
++          >
++            <Settings class="size-4 text-muted-foreground" aria-hidden="true" />
++            {{ t('kuraka.inboxSettings') }}
++          </RouterLink>
++        </div>
++      </PopoverContent>
++    </Popover>
+   </div>
+ </template>
+ 
+ <script setup>
+-// Kuraka: pick which inbox the conversation lists show, grouped by client domain
+-// (stored by Kuraka on each inbox, else the address domain). Inboxes are added from Kuraka, so one inbox shows a hint instead.
+-import { computed, watch } from 'vue'
++// Kuraka: pick which inboxes the conversation lists show, one or several, grouped by
++// client domain (stored by Kuraka on each inbox, else the address domain) and sorted by
++// what they receive. Admins rename inboxes here. One inbox shows a hint instead.
++import { computed, nextTick, ref, watch } from 'vue'
++import { RouterLink } from 'vue-router'
+ import { useI18n } from 'vue-i18n'
+-import { Mail, ChevronsUpDown } from 'lucide-vue-next'
+-import {
+-  DropdownMenu,
+-  DropdownMenuContent,
+-  DropdownMenuLabel,
+-  DropdownMenuRadioGroup,
+-  DropdownMenuRadioItem,
+-  DropdownMenuSeparator,
+-  DropdownMenuTrigger
+-} from '@shared-ui/components/ui/dropdown-menu'
++import { Check, ChevronsUpDown, Inbox, Mail, Pencil, Search, Settings } from 'lucide-vue-next'
++import { Popover, PopoverContent, PopoverTrigger } from '@shared-ui/components/ui/popover'
+ import { Tooltip, TooltipContent, TooltipTrigger } from '@shared-ui/components/ui/tooltip'
++import { Checkbox } from '@shared-ui/components/ui/checkbox'
++import { Input } from '@shared-ui/components/ui/input'
++import { handleHTTPError } from '@shared-ui/utils/http.js'
+ import { useInboxStore } from '@main/stores/inbox'
+ import { useConversationStore } from '@main/stores/conversation'
+-import { groupInboxesByClient } from '@main/utils/kuraka-inbox-groups'
+-import { CHANNEL_ICONS } from '@main/constants/channelIcons.js'
++import { useUserStore } from '@main/stores/user'
++import { useEmitter } from '@main/composables/useEmitter'
++import { EMITTER_EVENTS } from '@main/constants/emitterEvents.js'
++import { groupInboxesByClient, inboxKind, sortByKind } from '@main/utils/kuraka-inbox-groups'
++import InboxIcon from '@main/components/icons/InboxIcon.vue'
++import api from '@main/api'
+ 
+ const { t } = useI18n()
+ const inboxStore = useInboxStore()
+ const conversationStore = useConversationStore()
++const userStore = useUserStore()
++const emitter = useEmitter()
+ 
+-const groups = computed(() => groupInboxesByClient(inboxStore.inboxes.filter((inbox) => inbox.enabled)))
++const open = ref(false)
++const query = ref('')
++const editingID = ref(null)
++const draft = ref('')
++const nameInput = ref(null)
++const canManage = computed(() => userStore.can('inboxes:manage'))
++
++const groups = computed(() =>
++  groupInboxesByClient(inboxStore.inboxes.filter((inbox) => inbox.enabled))
++    .map((group) => ({ ...group, inboxes: sortByKind(group.inboxes) }))
++)
+ const inboxes = computed(() => groups.value.flatMap((group) => group.inboxes))
++const selected = computed(() => conversationStore.activeInboxIDs)
++
++const secondLine = (inbox) => {
++  const { kind, detail } = inboxKind(inbox)
++  return [t(`kuraka.inboxKind_${kind}`), detail].filter(Boolean).join(' · ')
++}
++
++const shown = computed(() => {
++  const q = query.value.trim().toLocaleLowerCase()
++  if (!q) return groups.value
++  return groups.value
++    .map((group) => ({
++      ...group,
++      inboxes: group.domain.includes(q)
++        ? group.inboxes
++        : group.inboxes.filter((inbox) => `${inbox.name} ${secondLine(inbox)}`.toLocaleLowerCase().includes(q))
++    }))
++    .filter((group) => group.inboxes.length)
++})
+ 
+-const active = computed(() =>
+-  inboxes.value.find((inbox) => String(inbox.id) === conversationStore.activeInboxID)
++const summary = computed(() => {
++  if (!selected.value.length) return t('kuraka.allInboxes')
++  if (selected.value.length === 1) return inboxes.value.find((i) => String(i.id) === selected.value[0])?.name ?? t('kuraka.allInboxes')
++  return t('kuraka.inboxesSelected', { n: selected.value.length })
++})
++const activeInbox = computed(() =>
++  selected.value.length === 1 ? inboxes.value.find((i) => String(i.id) === selected.value[0]) : null
+ )
+ 
+-// A remembered inbox that was removed or disabled falls back to all inboxes.
++const isSelected = (inbox) => selected.value.includes(String(inbox.id))
++
++// Every inbox picked is the same as all of them.
++const apply = (ids) => {
++  const list = [...new Set(ids.map(String))]
++  conversationStore.setActiveInboxes(list.length >= inboxes.value.length ? [] : list)
++}
++const choose = (ids) => {
++  apply(ids)
++  open.value = false
++}
++const toggle = (inbox) => {
++  const id = String(inbox.id)
++  apply(isSelected(inbox) ? selected.value.filter((s) => s !== id) : [...selected.value, id])
++}
++const groupState = (group) => {
++  const n = group.inboxes.filter(isSelected).length
++  if (!n) return false
++  return n === group.inboxes.length ? true : 'indeterminate'
++}
++const toggleGroup = (group) => {
++  const ids = group.inboxes.map((inbox) => String(inbox.id))
++  apply(groupState(group) === true ? selected.value.filter((s) => !ids.includes(s)) : [...selected.value, ...ids])
++}
++
++const startEdit = async (inbox) => {
++  editingID.value = inbox.id
++  draft.value = inbox.name
++  await nextTick()
++  const el = nameInput.value?.[0]?.$el ?? nameInput.value?.[0]
++  el?.focus?.()
++  el?.select?.()
++}
++const saveName = async (inbox) => {
++  if (editingID.value !== inbox.id) return
++  editingID.value = null
++  const name = draft.value.trim()
++  if (!name || name === inbox.name) return
++  try {
++    await api.renameInbox(inbox.id, name)
++    const stored = inboxStore.inboxes.find((i) => i.id === inbox.id)
++    if (stored) stored.name = name
++    emitter.emit(EMITTER_EVENTS.SHOW_TOAST, { description: t('kuraka.inboxRenamed') })
++  } catch (err) {
++    emitter.emit(EMITTER_EVENTS.SHOW_TOAST, { variant: 'destructive', description: handleHTTPError(err).message })
++  }
++}
++
++watch(open, (isOpen) => {
++  if (!isOpen) {
++    query.value = ''
++    editingID.value = null
++  }
++})
++
++// Remembered inboxes that were removed or disabled drop out of the pick.
+ watch(
+-  () => inboxStore.inboxes.length && conversationStore.activeInboxID && !active.value,
+-  (stale) => stale && conversationStore.setActiveInbox(''),
++  () => inboxStore.inboxes.length && selected.value.filter((id) => !inboxes.value.some((i) => String(i.id) === id)).length,
++  (stale) => stale && conversationStore.setActiveInboxes(selected.value.filter((id) => inboxes.value.some((i) => String(i.id) === id))),
+   { immediate: true }
+ )
+ </script>
+diff --git a/frontend/apps/main/src/stores/conversation.js b/frontend/apps/main/src/stores/conversation.js
+index 7ab7f1b1..a63c3b84 100644
+--- a/frontend/apps/main/src/stores/conversation.js
++++ b/frontend/apps/main/src/stores/conversation.js
+@@ -402,17 +402,25 @@ export const useConversationStore = defineStore('conversation', () => {
+     }
+   }
+ 
+-  // Kuraka: inbox picked in the sidebar switcher ('' = all inboxes). Views keep their own filters.
+-  const activeInboxID = useStorage('kurakaActiveInbox', '')
++  // Kuraka: inboxes picked in the sidebar switcher (none = all inboxes). Views keep their own filters.
++  // The single inbox kept by earlier versions carries over.
++  const legacyInbox = localStorage.getItem('kurakaActiveInbox')
++  const activeInboxIDs = useStorage('kurakaActiveInboxes', legacyInbox ? [legacyInbox] : [])
++  localStorage.removeItem('kurakaActiveInbox')
++  const activeInboxID = computed(() => activeInboxIDs.value.length === 1 ? activeInboxIDs.value[0] : '')
+   const inInboxScope = (conv) =>
+-    !activeInboxID.value || conversations.listType === CONVERSATION_LIST_TYPE.VIEW || String(conv.inbox_id) === activeInboxID.value
++    !activeInboxIDs.value.length || conversations.listType === CONVERSATION_LIST_TYPE.VIEW || activeInboxIDs.value.includes(String(conv.inbox_id))
+ 
+-  function setActiveInbox (id) {
+-    activeInboxID.value = id ? String(id) : ''
++  function setActiveInboxes (ids) {
++    activeInboxIDs.value = [...new Set((ids || []).filter(Boolean).map(String))]
+     resetConversations()
+     reFetchConversationsList()
+   }
+ 
++  function setActiveInbox (id) {
++    setActiveInboxes(id ? [id] : [])
++  }
++
+   function belongsToList (conv) {
+     if (conv.merged_into_uuid || !inInboxScope(conv)) return false
+     const matched = matchesAssignmentScope(conv)
+@@ -819,8 +827,10 @@ export const useConversationStore = defineStore('conversation', () => {
+   }
+ 
+   async function makeConversationListRequest (listType, teamID, viewID, filters, page) {
+-    if (activeInboxID.value) {
+-      filters = [...filters, { model: 'conversations', field: 'inbox_id', operator: 'equals', value: activeInboxID.value }]
++    if (activeInboxIDs.value.length === 1) {
++      filters = [...filters, { model: 'conversations', field: 'inbox_id', operator: 'equals', value: activeInboxIDs.value[0] }]
++    } else if (activeInboxIDs.value.length > 1) {
++      filters = [...filters, { model: 'conversations', field: 'inbox_id', operator: 'in', value: JSON.stringify(activeInboxIDs.value) }]
+     }
+     filters = filters.length > 0 ? JSON.stringify(filters) : []
+     switch (listType) {
+@@ -1481,7 +1491,9 @@ export const useConversationStore = defineStore('conversation', () => {
+     mergeContactUpdate,
+     addNewConversation,
+     activeInboxID,
++    activeInboxIDs,
+     setActiveInbox,
++    setActiveInboxes,
+     getContactFullName,
+     fetchNextMessages,
+     fetchNextConversations,
+diff --git a/frontend/apps/main/src/utils/kuraka-inbox-groups.js b/frontend/apps/main/src/utils/kuraka-inbox-groups.js
+index 4541d94d..7eb21921 100644
+--- a/frontend/apps/main/src/utils/kuraka-inbox-groups.js
++++ b/frontend/apps/main/src/utils/kuraka-inbox-groups.js
+@@ -16,3 +16,31 @@ export function groupInboxesByClient (inboxes) {
+     .map(([domain, list]) => ({ domain, inboxes: list.sort(byName) }))
+     .sort((a, b) => (!a.domain - !b.domain) || a.domain.localeCompare(b.domain))
+ }
++
++export const SOCIAL_NETWORKS = {
++  instagram: 'Instagram', facebook: 'Facebook', threads: 'Threads', linkedin: 'LinkedIn', tiktok: 'TikTok',
++  youtube: 'YouTube', google: 'Google', bluesky: 'Bluesky', telegram: 'Telegram'
++}
++
++const KIND_ORDER = ['email', 'livechat', 'whatsapp', 'messenger', 'instagram', 'comment', 'review', 'dm']
++
++// Kuraka: what an inbox receives, for the switcher's order and second line.
++// kind is a key of KIND_ORDER; detail is the address, or network and account.
++export function inboxKind (inbox) {
++  const config = inbox.config || {}
++  if (inbox.channel === 'social') {
++    const network = SOCIAL_NETWORKS[config.network] || config.network || ''
++    const account = config.account_handle ? `@${config.account_handle}` : config.account_name || ''
++    return { kind: config.kind || 'comment', detail: [network, account].filter(Boolean).join(' · ') }
++  }
++  return { kind: inbox.channel, detail: inbox.email || '' }
++}
++
++// Inboxes of one section sorted by kind, then by name.
++export function sortByKind (inboxes) {
++  const rank = (inbox) => {
++    const i = KIND_ORDER.indexOf(inboxKind(inbox).kind)
++    return i < 0 ? KIND_ORDER.length : i
++  }
++  return [...inboxes].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
++}
+diff --git a/frontend/apps/main/src/utils/kuraka-inbox-groups.test.js b/frontend/apps/main/src/utils/kuraka-inbox-groups.test.js
+index 846072ba..607eca70 100644
+--- a/frontend/apps/main/src/utils/kuraka-inbox-groups.test.js
++++ b/frontend/apps/main/src/utils/kuraka-inbox-groups.test.js
+@@ -1,5 +1,5 @@
+ import { describe, expect, it } from 'vitest'
+-import { groupInboxesByClient } from './kuraka-inbox-groups'
++import { groupInboxesByClient, inboxKind, sortByKind } from './kuraka-inbox-groups'
+ 
+ describe('groupInboxesByClient', () => {
+   it('groups by the stored client domain, then the address domain, then other', () => {
+@@ -24,3 +24,24 @@ describe('groupInboxesByClient', () => {
+     expect(groups[0].domain).toBe('inkanode.com')
+   })
+ })
++
++describe('inboxKind and sortByKind', () => {
++  const social = (id, name, kind, network, handle) => ({ id, name, channel: 'social', config: { kind, network, account_handle: handle } })
++
++  it('describes a social inbox by network and account', () => {
++    expect(inboxKind(social(1, 'A', 'review', 'google', ''))).toEqual({ kind: 'review', detail: 'Google' })
++    expect(inboxKind(social(2, 'B', 'dm', 'bluesky', 'cafe.bsky.social'))).toEqual({ kind: 'dm', detail: 'Bluesky · @cafe.bsky.social' })
++    expect(inboxKind({ id: 3, name: 'C', channel: 'email', email: 'hola@cafe.pe' })).toEqual({ kind: 'email', detail: 'hola@cafe.pe' })
++  })
++
++  it('sorts by what the inbox receives, then by name', () => {
++    const list = [
++      social(1, 'Reseñas', 'review', 'google'),
++      { id: 2, name: 'Zeta', channel: 'email' },
++      social(3, 'Comentarios', 'comment', 'instagram'),
++      { id: 4, name: 'Alfa', channel: 'email' },
++      { id: 5, name: 'Chat', channel: 'livechat' }
++    ]
++    expect(sortByKind(list).map((i) => i.id)).toEqual([4, 2, 5, 3, 1])
++  })
++})
+diff --git a/frontend/apps/main/src/views/admin/inbox/InboxList.vue b/frontend/apps/main/src/views/admin/inbox/InboxList.vue
+index dae4b7a8..45877b55 100644
+--- a/frontend/apps/main/src/views/admin/inbox/InboxList.vue
++++ b/frontend/apps/main/src/views/admin/inbox/InboxList.vue
+@@ -42,6 +42,8 @@ import TableDate from '@main/components/table/TableDate.vue'
+ import LoadingOverlay from '@main/components/layout/LoadingOverlay.vue'
+ import { useInboxStore } from '@main/stores/inbox'
+ import api from '@main/api'
++import { inboxKind } from '@main/utils/kuraka-inbox-groups'
++import { extractEmailAddress } from '@main/utils/email-sender'
+ 
+ const searchTerm = ref('')
+ const { t } = useI18n()
+@@ -144,6 +146,15 @@ const columns = [
+       return h('div', { class: 'flex items-center gap-1.5' }, children)
+     }
+   },
++  {
++    // Kuraka: the client the inbox belongs to, as the inbox switcher groups them.
++    id: 'client',
++    accessorFn: (inbox) =>
++      (inbox.client_domain || (inbox.from ? extractEmailAddress(inbox.from) : '').split('@')[1] || '').toLowerCase(),
++    meta: { compact: true },
++    header: () => h('div', null, t('kuraka.inboxClient')),
++    cell: ({ row }) => h('div', null, row.getValue('client') || t('kuraka.otherInboxes'))
++  },
+   {
+     accessorKey: 'channel',
+     meta: { compact: true },
+@@ -152,6 +163,10 @@ const columns = [
+     },
+     cell: function ({ row }) {
+       const channel = row.getValue('channel')
++      if (channel === 'social') {
++        const { kind, detail } = inboxKind(row.original)
++        return h('div', null, [t(`kuraka.inboxKind_${kind}`), detail].filter(Boolean).join(' · '))
++      }
+       return h(
+         'div',
+         null,
+diff --git a/i18n/en-US.json b/i18n/en-US.json
+index aa19d532..bb598d5c 100644
+--- a/i18n/en-US.json
++++ b/i18n/en-US.json
+@@ -1650,6 +1650,7 @@
+   "kuraka.groupByWeight": "Group by weight",
+   "kuraka.hour": "1 hour",
+   "kuraka.hoursSinceTagAdded": "Hours since tag added",
++  "kuraka.inboxesManagedInKuraka": "Kuraka creates and manages your mail inboxes. Change them in Kuraka; edits here can stop mail from arriving.",
+   "kuraka.instagram": "Instagram",
+   "kuraka.instagramHelp": "Direct messages to your Instagram professional account.",
+   "kuraka.layoutGroups": "Groups",
+@@ -1709,6 +1710,24 @@
+   "kuraka.sortTeamInboxes": "Sort team inboxes",
+   "kuraka.sortWeight": "By weight",
+   "kuraka.switchInbox": "Switch inbox",
++  "kuraka.inboxSearch": "Search inboxes…",
++  "kuraka.inboxNoMatch": "No inbox matches “{query}”.",
++  "kuraka.inboxesSelected": "{n} inboxes",
++  "kuraka.inboxOnly": "Show only this inbox",
++  "kuraka.inboxSelectGroup": "Pick every inbox of {domain}",
++  "kuraka.inboxRename": "Rename",
++  "kuraka.inboxRenamed": "Name saved.",
++  "kuraka.inboxNameTooLong": "The name can have up to 140 characters.",
++  "kuraka.inboxSettings": "Advanced settings",
++  "kuraka.inboxClient": "Client",
++  "kuraka.inboxKind_email": "Email",
++  "kuraka.inboxKind_livechat": "Live chat",
++  "kuraka.inboxKind_whatsapp": "WhatsApp",
++  "kuraka.inboxKind_messenger": "Facebook messages",
++  "kuraka.inboxKind_instagram": "Instagram messages",
++  "kuraka.inboxKind_comment": "Comments",
++  "kuraka.inboxKind_review": "Reviews",
++  "kuraka.inboxKind_dm": "Direct messages",
+   "kuraka.socialEdited": "Edited",
+   "kuraka.socialHistory": "Earlier versions",
+   "kuraka.socialHistoryReplaced": "Changed on {date}",
+diff --git a/i18n/es-ES.json b/i18n/es-ES.json
+index dee21a6c..3d1f1296 100644
+--- a/i18n/es-ES.json
++++ b/i18n/es-ES.json
+@@ -893,6 +893,7 @@
+   "kuraka.groupByWeight": "Agrupar por peso",
+   "kuraka.hour": "1 hora",
+   "kuraka.hoursSinceTagAdded": "Horas desde que se agregó la etiqueta",
++  "kuraka.inboxesManagedInKuraka": "Kuraka crea y administra tus buzones de correo. Cámbialos desde Kuraka; un cambio aquí puede hacer que el correo deje de llegar.",
+   "kuraka.instagram": "Instagram",
+   "kuraka.instagramHelp": "Mensajes directos de tu cuenta profesional de Instagram.",
+   "kuraka.layoutGroups": "Grupos",
+@@ -952,6 +953,24 @@
+   "kuraka.sortTeamInboxes": "Ordenar bandejas de equipo",
+   "kuraka.sortWeight": "Por peso",
+   "kuraka.switchInbox": "Cambiar de buzón",
++  "kuraka.inboxSearch": "Buscar buzón…",
++  "kuraka.inboxNoMatch": "Ningún buzón coincide con «{query}».",
++  "kuraka.inboxesSelected": "{n} buzones",
++  "kuraka.inboxOnly": "Ver solo este buzón",
++  "kuraka.inboxSelectGroup": "Elegir todos los buzones de {domain}",
++  "kuraka.inboxRename": "Cambiar nombre",
++  "kuraka.inboxRenamed": "Nombre guardado.",
++  "kuraka.inboxNameTooLong": "El nombre puede tener hasta 140 caracteres.",
++  "kuraka.inboxSettings": "Configuración avanzada",
++  "kuraka.inboxClient": "Cliente",
++  "kuraka.inboxKind_email": "Correo",
++  "kuraka.inboxKind_livechat": "Chat en vivo",
++  "kuraka.inboxKind_whatsapp": "WhatsApp",
++  "kuraka.inboxKind_messenger": "Mensajes de Facebook",
++  "kuraka.inboxKind_instagram": "Mensajes de Instagram",
++  "kuraka.inboxKind_comment": "Comentarios",
++  "kuraka.inboxKind_review": "Reseñas",
++  "kuraka.inboxKind_dm": "Mensajes directos",
+   "kuraka.socialEdited": "Editado",
+   "kuraka.socialHistory": "Versiones anteriores",
+   "kuraka.socialHistoryReplaced": "Cambió el {date}",
+diff --git a/internal/inbox/inbox.go b/internal/inbox/inbox.go
+index 3ffa5337..2c6333fd 100644
+--- a/internal/inbox/inbox.go
++++ b/internal/inbox/inbox.go
+@@ -138,6 +138,7 @@ type queries struct {
+ 	Update                 *sqlx.Stmt `query:"update"`
+ 	Toggle                 *sqlx.Stmt `query:"toggle"`
+ 	SetClientDomain        *sqlx.Stmt `query:"set-client-domain"`
++	Rename                 *sqlx.Stmt `query:"rename"`
+ 	SoftDelete             *sqlx.Stmt `query:"soft-delete"`
+ 	InsertInbox            *sqlx.Stmt `query:"insert-inbox"`
+ 	UpdateConfig           *sqlx.Stmt `query:"update-config"`
+@@ -631,6 +632,19 @@ func (m *Manager) SetClientDomain(id int, domain string) error {
+ 	return nil
+ }
+ 
++// Rename changes an inbox's name. Kuraka: agents rename inboxes from the inbox switcher.
++func (m *Manager) Rename(id int, name string) error {
++	res, err := m.queries.Rename.Exec(id, name)
++	if err != nil {
++		m.lo.Error("error renaming inbox", "error", err)
++		return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
++	}
++	if n, _ := res.RowsAffected(); n == 0 {
++		return envelope.NewError(envelope.NotFoundError, m.i18n.T("validation.notFoundInbox"), nil)
++	}
++	return nil
++}
++
+ // SoftDelete soft deletes an inbox in the DB.
+ func (m *Manager) SoftDelete(id int) error {
+ 	if _, err := m.queries.SoftDelete.Exec(id); err != nil {
+diff --git a/internal/inbox/queries.sql b/internal/inbox/queries.sql
+index 14800798..186c8a8f 100644
+--- a/internal/inbox/queries.sql
++++ b/internal/inbox/queries.sql
+@@ -33,6 +33,9 @@ RETURNING *, '[]'::jsonb AS aliases;
+ -- name: set-client-domain
+ UPDATE inboxes SET client_domain = $2 WHERE id = $1 AND deleted_at IS NULL;
+ 
++-- name: rename
++UPDATE inboxes SET name = $2, updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL;
++
+ -- name: soft-delete
+ UPDATE inboxes set deleted_at = now(), updated_at = now(), config = '{}', enabled = false where id = $1 and deleted_at is NULL;
+ 
