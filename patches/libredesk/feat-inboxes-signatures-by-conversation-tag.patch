@@ -21,7 +21,7 @@ Kuraka-Adds-Es: Cada bandeja puede tener firmas por etiqueta que reemplazan a la
  .../src/components/editor/EditorToolbar.vue   |  14 ++-
  .../main/src/components/editor/imageUrl.js    |   9 ++
  .../src/components/editor/imageUrl.test.js    |  11 ++
- .../features/conversation/ReplyBoxContent.vue |  19 ++-
+ .../features/conversation/ReplyBoxContent.vue |  20 ++-
  .../conversation/useReplySignature.js         |  29 +++++
  .../conversation/useReplySignature.test.js    |  73 +++++++++++
  frontend/apps/main/src/stores/conversation.js |   5 +
@@ -37,7 +37,7 @@ Kuraka-Adds-Es: Cada bandeja puede tener firmas por etiqueta que reemplazan a la
  internal/inbox/queries.sql                    |  14 +--
  internal/kuraka/migrate.go                    |   3 +-
  schema.sql                                    |   2 +
- 25 files changed, 833 insertions(+), 58 deletions(-)
+ 25 files changed, 834 insertions(+), 58 deletions(-)
  create mode 100644 frontend/apps/main/src/components/editor/EditorImageUrlDialog.vue
  create mode 100644 frontend/apps/main/src/components/editor/imageUrl.js
  create mode 100644 frontend/apps/main/src/components/editor/imageUrl.test.js
@@ -425,19 +425,21 @@ index 00000000..d45d1285
 +  expect(httpsImageUrl('')).toBe('')
 +})
 diff --git a/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue b/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue
-index 4b8005a3..905f4ca9 100644
+index 4b8005a3..0843f306 100644
 --- a/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue
 +++ b/frontend/apps/main/src/features/conversation/ReplyBoxContent.vue
-@@ -187,7 +187,7 @@
+@@ -186,8 +186,9 @@
+         <div class="text-muted-foreground">{{ $t('inbox.signature') }}</div>
          <Letter
            v-if="conversationStore.replyChannel === 'email'"
++          :key="inboxSignature"
            :html="inboxSignature"
 -          class="native-html break-words"
 +          class="native-html break-words [&_img]:h-auto [&_img]:max-w-[200px]"
          />
          <div v-else class="whitespace-pre-wrap break-words">{{ inboxSignature }}</div>
        </div>
-@@ -269,6 +269,7 @@ import { useI18n } from 'vue-i18n'
+@@ -269,6 +270,7 @@ import { useI18n } from 'vue-i18n'
  import { validateEmail } from '@shared-ui/utils/string'
  import { useMacroStore } from '@main/stores/macro'
  import api from '@main/api'
@@ -445,7 +447,7 @@ index 4b8005a3..905f4ca9 100644
  import {
    createLatestConversationSuggestionFetcher,
    getConversationSuggestions as fetchConversationSuggestions
-@@ -407,7 +408,21 @@ const currentInbox = computed(() =>
+@@ -407,7 +409,21 @@ const currentInbox = computed(() =>
    inboxStore.inboxes.find((i) => i.id === conversationStore.replyInboxID)
  )
  const isWhatsAppQR = computed(() => isWhatsAppQRInbox(currentInbox.value))
