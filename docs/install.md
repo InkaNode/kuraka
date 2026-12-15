@@ -149,6 +149,10 @@ Bundles also set `LIBREDESK_META__API_URL: http://kuraka:8080/meta`, so Kuraka c
 
 Without the line Libredesk would call Meta with Kuraka's tokens, so replies fail. Caddy answers 404 for `/meta` on the panel host (reload Caddy after updating `deploy/Caddyfile`), and Kuraka refuses `/meta` requests with proxy headers or without an inbox's token. Rizamo's webhooks reach `https://<panel>/hooks/rizamo`.
 
+### Comments, reviews and Bluesky
+
+Bundles from 0.6.0 also set `LIBREDESK_SOCIAL__RELAY_URL: http://kuraka:8080/social-relay`, where social inboxes send replies and moderation. Kuraka marks helpdesks without it as needing **System > Updates** (`settings_version` 2), which installs the image with the social patch and adds the line. For deployments managed without the update timer, add it under `app` → `environment:` and run `docker compose up -d app`. Caddy answers 404 for `/social-relay` on the panel host, and Kuraka refuses requests there with proxy headers or without an inbox's token.
+
 ## Security notes
 
 - Rotate `STALWART_ADMIN` after setup and remove `STALWART_RECOVERY_ADMIN`; keep them out of shell history and tickets.

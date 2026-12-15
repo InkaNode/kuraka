@@ -61,9 +61,16 @@ rizamo_channels (id, domain_id→domains, helpdesk_id→helpdesks, inbox_id, net
                profile_id, name, account_handle, account_name, page_id UNIQUE, access_token_hash UNIQUE, app_secret_enc, created_at)
 rizamo_threads  (channel_id→rizamo_channels, thread_id, contact_name) PK (channel_id, thread_id)
 rizamo_events   (id PK, payload, attempts, next_attempt, created_at)
+rizamo_accounts (id, domain_id→domains, account_id UNIQUE, profile_id, network, handle, name, created_at)
+rizamo_inboxes  (id, account_id→rizamo_accounts, domain_id→domains, helpdesk_id→helpdesks, inbox_id, kind ∈ comment|review|dm,
+               name, provision_id UNIQUE, status ∈ provisioning|active|disabled, bearer_hash UNIQUE, webhook_secret_enc,
+               created_at) UNIQUE (account_id, kind)
+rizamo_connect  (tenant_id PK→tenants, created_at)
 ```
 
 `rizamo_*` (migration 0012) is Instagram and Messenger through Rizamo. `rizamo_threads` is the PSID/IGSID map: Rizamo gives no network user id and keeps one DM thread per person, so the sender id Libredesk sees **is** the thread id, and a reply is accepted only for a thread listed for that inbox. `rizamo_events` is keyed by `webhook-id`; `payload` is the message still to be delivered, emptied once delivered or dropped, and rows are deleted after 7 days. The Rizamo API key and webhook secret are sealed in `settings` (`rizamo.api_key_enc`, `rizamo.webhook_secret_enc`; the endpoint id is `rizamo.webhook_id`). There are no new Kuraka environment variables.
+
+`rizamo_accounts` and `rizamo_inboxes` (migration 0015) are the social inboxes: one Libredesk `social` inbox per account and kind. `provision_id` makes creation idempotent: Kuraka reserves the row, then Libredesk returns the inbox it already made for that id, so a timeout is retried without a second inbox. The relay token is `hex(HMAC-SHA256(webhook secret, "relay-token"))`, stored as `bearer_hash`; both reach Libredesk sealed in the inbox config and are never returned. `rizamo_connect` lists the tenants whose admins may connect new accounts. `rizamo.events_since` in `settings` is where the event recovery resumes.
 
 `wa_channels` holds the numbers paired by QR code (one row per `meta_channels` row of kind `qr`; official Cloud API numbers have none). The phone number and WABA ids are synthetic 15-digit numbers; the access token and app secret are random and sealed with the secret box. `jid` is the paired device, empty while unpaired. `meta_channel_id` is NULL only while a channel is being created. The WhatsApp sessions (keys, device store) live in a separate SQLite file, `whatsapp.db`, in the directory of `KURAKA_DB`, managed by whatsmeow.
 
@@ -122,6 +129,14 @@ Errors: `{"error": {"code": "not_found", "message": "..."}}` with a matching HTT
 | `POST /domains/{id}/social` | session | `{account_id, helpdesk_id, name}`: creates the Libredesk inbox and the mapping; 201. tenant_admin: only accounts of its tenant's profile (others are 404). `409` already linked, `422 rizamo_no_messages` |
 | `DELETE /domains/{id}/social/{channel}` | session | deletes the inbox and the mapping; 204. The account stays connected in Rizamo (removing it there also affects its posts and billing) |
 
+| `GET /rizamo/tenants` | superadmin | `[{id, name, connect}]` |
+| `PUT /rizamo/tenants/{id}` | superadmin | `{connect: bool}`: whether the tenant's admins may connect new accounts |
+| `GET /domains/{id}/social/inboxes` | session | `{can_connect, accounts: [{id, network, username, name, status, billing, login, reconnect_by, can_reconnect, messages_off, bot_replies, meta_inbox, kinds: [{kind, available, reason}], inboxes}]}`; `reason` is `disconnected`, `billing`, `capability` or `exists`. superadmin also gets `profile_id`, `profile_name`, `tenant_profile` |
+| `POST /domains/{id}/social/inboxes` | session | `{account_id, kind, helpdesk_id, name}`: creates the `social` inbox; 201, or 200 when it already exists. `409` taken by another domain or helpdesk, `422 account_disconnected`, `account_inactive`, `capability_missing` |
+| `DELETE /domains/{id}/social/inboxes/{inbox}` | session | deletes the Libredesk inbox, then the row; 204. `502` keeps the inbox active |
+
+`POST /domains/{id}/social/connect` also takes `{network, target: "inboxes"}` for any network but X and Pinterest (Instagram still signs in with Facebook), and `{account_id}` to reconnect an account with its `connectionId`. A new connection answers `403 rizamo_connect_off` unless the caller is a superadmin or the tenant is in `rizamo_connect`.
+
 The `social` routes that call Rizamo (`accounts`, `connect`, link) and `POST /rizamo/test` and `/rizamo/webhook` answer `409 rizamo_not_configured` without a key, and `502 rizamo_error` with Rizamo's explanation in `params.detail` when it refuses a call.
 
 ### Inbox client domain
@@ -132,7 +147,7 @@ The helpdesk's inbox switcher groups every inbox under the client domain it belo
 
 Libredesk (Kuraka's patch `feat-inboxes-Messenger-and-Instagram-channels`) has `messenger` and `instagram` inboxes that speak Meta's API. Kuraka stands in for Meta in both directions.
 
-**In:** `POST /hooks/rizamo` is public, served at the root, outside the session, CSRF and 1 MiB body rules. It verifies the Standard Webhooks signature (`webhook-signature`, any of several `v1,` values, constant-time), refuses timestamps more than 5 minutes off (`401`) and bodies over 256 KiB (`413`), records the `webhook-id` and answers 204. Only `message.received` of kind `dm` for a linked account is kept. A worker posts it to `<helpdesk>/webhooks/meta/{inbox_id}` as a Messenger or Instagram webhook signed with the inbox's app secret (`X-Hub-Signature-256`), retrying with backoff (5 s doubling, at most 1 h apart) for 24 hours. Rizamo gives no incoming attachments: a message without text arrives as a notice to open it in Instagram or Facebook. The webhook does not subscribe to `message.sent`, which only reports replies sent from Rizamo; replies typed in Instagram or Facebook send no event, and the channel shows no echoes.
+**In:** `POST /hooks/rizamo` is public, served at the root, outside the session, CSRF and 1 MiB body rules. It verifies the Standard Webhooks signature (`webhook-signature`, any of several `v1,` values, constant-time), refuses timestamps more than 5 minutes off (`401`) and bodies over 256 KiB (`413`), records the `webhook-id` and answers 204. Only `message.received` of kind `dm` for a linked account is kept. A worker posts it to `<helpdesk>/webhooks/meta/{inbox_id}` as a Messenger or Instagram webhook signed with the inbox's app secret (`X-Hub-Signature-256`), retrying with backoff (5 s doubling, at most 1 h apart) for 24 hours. Rizamo gives no incoming attachments: a message without text arrives as a notice to open it in Instagram or Facebook. These inboxes ignore `message.sent`, which only reports replies sent from Rizamo; replies typed in Instagram or Facebook send no event, and the channel shows no echoes.
 
 **Out:** `LIBREDESK_META__API_URL` is `http://kuraka:8080/meta` in generated bundles. Libredesk calls, with `Authorization: Bearer <inbox access token>`:
 
@@ -143,6 +158,21 @@ Libredesk (Kuraka's patch `feat-inboxes-Messenger-and-Instagram-channels`) has `
 | `GET /meta/{version}/{thread_id}` | `{"id", "name"}`, the contact's name |
 
 The patch also refuses attachments when the reply is written, for both channels, while the API URL is overridden. Like `/wa`, Caddy answers 404 for `/meta` on the panel host and Kuraka refuses requests with proxy headers. Official Meta inboxes made by hand do not work behind this URL: only inboxes created by Kuraka have a token it knows.
+
+### Comments, reviews and Bluesky through Rizamo
+
+**In:** `/hooks/rizamo` also keeps `message.sent`, `review.received` and `review.updated` (`review.*` is kind `review`) for an account with a social inbox of that kind. The worker reads the thread from Rizamo (`GET /inbox/threads/{id}`, up to 5 pages of 100), with its post or review, and posts the thread's state to `<helpdesk>/webhooks/social/{inbox_id}` with `X-Kuraka-Delivery`, `X-Kuraka-Timestamp` and `X-Kuraka-Signature: v1=hex(HMAC-SHA256(webhook secret, timestamp.delivery.body))`. Libredesk refuses bad signatures and timestamps more than 300 seconds off (`401`) and envelopes for another account, network or kind (`400`), and answers 2xx only once everything is stored. Messages are keyed by `(inbox, thread id, message id)`, so a delivery repeats without duplicates. A thread Rizamo no longer has arrives as deleted. Every 15 minutes `GET /events` fills in what the webhook missed.
+
+**Out:** `LIBREDESK_SOCIAL__RELAY_URL` is `http://kuraka:8080/social-relay`. Libredesk calls, with `Authorization: Bearer <relay token>`:
+
+| Request | Answer |
+|---|---|
+| `POST /social-relay/threads/{thread}/messages` | `{text, idempotency_key, retry_of}`: the reply, `{message}` |
+| `PATCH /social-relay/threads/{thread}/messages/{message}` | `{hidden}`: hides or shows a comment |
+| `POST /social-relay/threads/{thread}/messages/{message}/like` | `{liked, idempotency_key}` |
+| `DELETE /social-relay/threads/{thread}/messages/{message}` | `{deleted, thread_deleted}` |
+
+Errors are `{"error": {code, message}}`: `401 invalid_token`, `404 not_found`, `409 conflict`, `422 capability_missing`, `text_too_long`, `window_closed` or `invalid_input`, `429 rate_limited` with `Retry-After`, and `502 rizamo_error`, after which the outcome is unknown and Libredesk does not retry by itself. The thread must belong to the inbox's account and kind.
 
 ### WhatsApp Graph API stand-in (`/wa`, private)
 
