@@ -108,13 +108,13 @@ index 3ff13f4..714f400 100644
    }
  }
 diff --git a/src/i18n/es.json b/src/i18n/es.json
-index 202f2a3..b7ca8f0 100644
+index 9a4baa4..b412a89 100644
 --- a/src/i18n/es.json
 +++ b/src/i18n/es.json
-@@ -810,5 +810,8 @@
-     "light": "Claro",
+@@ -1218,5 +1218,8 @@
      "dark": "Oscuro",
-     "previewNote": "La vista previa usa los valores de este formulario. Los campos vac?os muestran el dise?o predeterminado."
+     "previewNote": "La vista previa usa los valores de este formulario. Los campos vac?os muestran el dise?o predeterminado.",
+     "logoSvgText": "Este SVG contiene texto, que los correos no pueden mostrar. Los correos muestran el nombre de la marca en lugar de este logo, o el logo sin su texto si no hay nombre visible. Convierte el texto en contornos para usar el logo completo en los correos."
 +  },
 +  "kuraka": {
 +    "showAll": "Mostrar opciones de Kuraka y Enterprise"
