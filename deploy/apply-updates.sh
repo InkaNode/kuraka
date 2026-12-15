@@ -28,7 +28,7 @@ DIR=$DEPLOY/updates
 # Matches the upstream image of older bundles and Kuraka's patched build.
 IMAGE_RE='s#(image: )(libredesk/libredesk|ghcr\.io/inkanode/libredesk):(v[0-9][0-9A-Za-z.-]*|sha-[0-9a-f]{40})#\1'
 DESK_IMAGE=ghcr.io/inkanode/libredesk
-DESK_SETTINGS_VERSION=1
+DESK_SETTINGS_VERSION=2
 ENV_FILE=$DEPLOY/.env
 COMPOSE=(docker compose --project-directory "$DEPLOY" -f "$DEPLOY/docker-compose.yml" --env-file "$ENV_FILE")
 # The STALWART_VERSION default in docker-compose.yml.
@@ -73,8 +73,10 @@ ensure_desk_settings() {
     BEGIN {
       wa = "LIBREDESK_WHATSAPP__API_URL:"
       meta = "LIBREDESK_META__API_URL:"
+      social = "LIBREDESK_SOCIAL__RELAY_URL:"
       url[wa] = "http://kuraka:8080/wa"
       url[meta] = "http://kuraka:8080/meta"
+      url[social] = "http://kuraka:8080/social-relay"
     }
     /^[^ #[:space:]]/ { services = /^services:[[:space:]]*(#.*)?$/; app = env = 0 }
     services && /^  [^ #[:space:]]/ { app = /^  app:[[:space:]]*(#.*)?$/; env = 0 }
@@ -102,6 +104,7 @@ ensure_desk_settings() {
         if (i == anchor) {
           if (!present[wa]) print indent wa " " url[wa]
           if (!present[meta]) print indent meta " " url[meta]
+          if (!present[social]) print indent social " " url[social]
         }
       }
     }' "$file" >"$tmp" && chmod --reference="$file" "$tmp" && mv -T "$tmp" "$file"; then

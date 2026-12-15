@@ -39,6 +39,10 @@ const WhatsAppAPIURL = "http://kuraka:8080/wa"
 // Kuraka serves that Graph API stand-in under /meta and relays replies to Rizamo.
 const MetaAPIURL = "http://kuraka:8080/meta"
 
+// SocialRelayURL is LIBREDESK_SOCIAL__RELAY_URL: Libredesk's social inboxes send
+// replies and moderation there, and Kuraka passes them on to Rizamo.
+const SocialRelayURL = "http://kuraka:8080/social-relay"
+
 type Options struct {
 	MailNetwork    string
 	SystemPassword string
@@ -121,6 +125,8 @@ services:
       LIBREDESK_WHATSAPP__API_URL: %s
       # Messenger and Instagram: Kuraka relays their replies through Rizamo.
       LIBREDESK_META__API_URL: %s
+      # Comments, reviews and Bluesky messages: Kuraka relays them through Rizamo.
+      LIBREDESK_SOCIAL__RELAY_URL: %s
     networks: [default, mail]
     depends_on:
       db:
@@ -160,7 +166,7 @@ volumes:
     labels:
       kuraka.bundle: %s
   redis-data:
-`, name, LibredeskTag(), name, WhatsAppAPIURL, MetaAPIURL, opts.MailNetwork, bundleID)
+`, name, LibredeskTag(), name, WhatsAppAPIURL, MetaAPIURL, SocialRelayURL, opts.MailNetwork, bundleID)
 	config := fmt.Sprintf(`[app]
 env = "prod"
 log_level = "info"

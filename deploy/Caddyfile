@@ -38,10 +38,11 @@
 {$PANEL_HOST} {
 	import security_headers
 	# The Graph API stand-ins (/wa for WhatsApp, /meta for Messenger and
-	# Instagram) are for Libredesk on the private network only (they also refuse
-	# proxied requests and need the channel's token). Everything else, including
+	# Instagram) and the social inboxes' relay (/social-relay) are for Libredesk
+	# on the private network only (they also refuse proxied requests and need
+	# the channel's token). Everything else, including
 	# Rizamo's signed webhooks at /hooks/rizamo, reaches Kuraka.
-	@graph_standins path_regexp (?i)^/+(wa|meta)(/|$)
+	@graph_standins path_regexp (?i)^/+(wa|meta|social-relay)(/|$)
 	respond @graph_standins 404
 	reverse_proxy kuraka:8080 {
 		# Replace any client-supplied chain: Kuraka rate-limits by this address.

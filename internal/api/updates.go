@@ -230,12 +230,15 @@ func (s *Server) requestVersion(name, tag, upstream, latest string, result updat
 	return shown, versionState(current, latest), ""
 }
 
-// Settings version 1 attests both channel URLs from deploy/apply-updates.sh.
+// deskSettingsVersion is DESK_SETTINGS_VERSION of deploy/apply-updates.sh: 1
+// attests the WhatsApp and Meta URLs, 2 adds the social relay's.
+const deskSettingsVersion = 2
+
 func (s *Server) deskUpdateState(container string) (shown, status, message string, settingsRequired bool) {
 	name := "libredesk-" + container
 	result := s.versionResult(name)
 	installed := s.versionResult("install-" + strings.TrimSuffix(strings.TrimPrefix(container, "kuraka-"), "-desk"))
-	settingsRequired = s.cfg.UpdatesDir != "" && result.SettingsVersion < 1 && !(installed.Status == "ok" && installed.SettingsVersion >= 1)
+	settingsRequired = s.cfg.UpdatesDir != "" && result.SettingsVersion < deskSettingsVersion && !(installed.Status == "ok" && installed.SettingsVersion >= deskSettingsVersion)
 	tag := ""
 	if installed.Status == "ok" {
 		tag = installed.Tag

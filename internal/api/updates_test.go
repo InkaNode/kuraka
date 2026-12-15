@@ -308,7 +308,7 @@ func TestUpdateHelpdesk(t *testing.T) {
 	if err := os.Remove(request); err != nil {
 		t.Fatal(err)
 	}
-	writeResult(fmt.Sprintf(`{"tag":%q,"status":"ok","current":%q,"settings_version":1}`, provision.LibredeskTag(), provision.LibredeskTag()))
+	writeResult(fmt.Sprintf(`{"tag":%q,"status":"ok","current":%q,"settings_version":2}`, provision.LibredeskTag(), provision.LibredeskTag()))
 	d = decodeUpdates(t, h.root.do("GET", "/updates", nil, 200)).Libredesk.Helpdesks[0]
 	if d.State != "current" || d.SettingsRequired || d.Current != provision.LibredeskVersion || d.Message != "" {
 		t.Fatalf("settings applied: %+v", d)
@@ -366,7 +366,7 @@ func TestHelpdeskChannelSettingsReadiness(t *testing.T) {
 		{"error", false},
 		{"ok", true},
 	} {
-		body := fmt.Sprintf(`{"tag":%q,"status":%q,"settings_version":1}`, provision.LibredeskTag(), tc.status)
+		body := fmt.Sprintf(`{"tag":%q,"status":%q,"settings_version":2}`, provision.LibredeskTag(), tc.status)
 		if err := os.WriteFile(install, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}

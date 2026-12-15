@@ -24,6 +24,7 @@ services:
       LIBREDESK_SYSTEM_USER_PASSWORD: ${LIBREDESK_SYSTEM_USER_PASSWORD}
       LIBREDESK_WHATSAPP__API_URL: http://kuraka:8080/wa
       LIBREDESK_META__API_URL: http://kuraka:8080/meta
+      LIBREDESK_SOCIAL__RELAY_URL: http://kuraka:8080/social-relay
     labels:
       LIBREDESK_META__API_URL: leave-this-alone
   db:
