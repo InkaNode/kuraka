@@ -19,7 +19,7 @@ Kuraka-Missing-Es: La administración de correo está solo en inglés.
 
 diff --git a/src/i18n/es.json b/src/i18n/es.json
 new file mode 100644
-index 0000000..9a4baa4
+index 0000000..a19006e
 --- /dev/null
 +++ b/src/i18n/es.json
 @@ -0,0 +1,1222 @@
@@ -372,9 +372,9 @@ index 0000000..9a4baa4
 +    "waiting": "Esperando más eventos"
 +  },
 +  "destroyContents": {
-+    "AddressBook": "Tambi?n se eliminar?n todos sus contactos.",
-+    "Calendar": "Tambi?n se eliminar?n todos sus eventos.",
-+    "Mailbox": "Tambi?n se eliminar?n todos sus mensajes."
++    "AddressBook": "También se eliminarán todos sus contactos.",
++    "Calendar": "También se eliminarán todos sus eventos.",
++    "Mailbox": "También se eliminarán todos sus mensajes."
 +  },
 +  "duration": {
 +    "days": "Días",
@@ -1203,21 +1203,21 @@ index 0000000..9a4baa4
 +  },
 +  "image": {
 +    "wrongType": "Elige una imagen de tipo {{types}}.",
-+    "tooLarge": "La imagen ocupa {{size}} y el l?mite es {{limit}}.",
-+    "notSquare": "La imagen mide {{width}} ? {{height}} y debe ser cuadrada.",
-+    "tooSmall": "La imagen mide {{width}} ? {{height}} y debe medir al menos {{min}} ? {{min}}.",
-+    "badUrl": "Ingresa una direcci?n que empiece por https://.",
++    "tooLarge": "La imagen ocupa {{size}} y el límite es {{limit}}.",
++    "notSquare": "La imagen mide {{width}} × {{height}} y debe ser cuadrada.",
++    "tooSmall": "La imagen mide {{width}} × {{height}} y debe medir al menos {{min}} × {{min}}.",
++    "badUrl": "Ingresa una dirección que empiece por https://.",
 +    "unreadable": "No se pudo leer el archivo como imagen.",
 +    "onDark": "Oscuro",
 +    "onLight": "Claro",
 +    "square": "cuadrado",
-+    "squareMin": "cuadrada, de al menos {{min}} ? {{min}}",
++    "squareMin": "cuadrada, de al menos {{min}} × {{min}}",
 +    "upTo": "hasta {{size}}",
 +    "loadFailed": "No se pudo cargar la imagen.",
 +    "remote": "Imagen remota",
 +    "useUrl": "Usar una URL",
 +    "remove": "Quitar",
-+    "drop": "Suelta una imagen aqu?",
++    "drop": "Suelta una imagen aquí",
 +    "upload": "Subir",
 +    "url": "URL de la imagen",
 +    "replace": "Reemplazar",
@@ -1226,22 +1226,22 @@ index 0000000..9a4baa4
 +  },
 +  "brand": {
 +    "preview": "Vista previa",
-+    "poweredBy": "Con tecnolog?a de Stalwart",
-+    "previewSignIn": "Inicia sesi?n en {{name}}",
++    "poweredBy": "Con tecnología de Stalwart",
++    "previewSignIn": "Inicia sesión en {{name}}",
 +    "previewCredentials": "Ingresa tus credenciales para continuar",
-+    "previewSignInButton": "Iniciar sesi?n",
-+    "previewInvite": "Invitaci?n: Revisi?n trimestral",
-+    "previewInviteWhen": "Jueves, de 10:00 a 11:00 ? Organiza: carol@example.com",
++    "previewSignInButton": "Iniciar sesión",
++    "previewInvite": "Invitación: Revisión trimestral",
++    "previewInviteWhen": "Jueves, de 10:00 a 11:00 · Organiza: carol@example.com",
 +    "previewAccept": "Aceptar",
-+    "previewMaybe": "Quiz?s",
++    "previewMaybe": "Quizás",
 +    "previewDecline": "Rechazar",
 +    "hidePreview": "Ocultar vista previa",
-+    "previewSignInTab": "P?gina de inicio de sesi?n",
-+    "previewEmailTab": "Correo electr?nico",
++    "previewSignInTab": "Página de inicio de sesión",
++    "previewEmailTab": "Correo electrónico",
 +    "previewScheme": "Esquema de colores",
 +    "light": "Claro",
 +    "dark": "Oscuro",
-+    "previewNote": "La vista previa usa los valores de este formulario. Los campos vac?os muestran el dise?o predeterminado.",
++    "previewNote": "La vista previa usa los valores de este formulario. Los campos vacíos muestran el diseño predeterminado.",
 +    "logoSvgText": "Este SVG contiene texto, que los correos no pueden mostrar. Los correos muestran el nombre de la marca en lugar de este logo, o el logo sin su texto si no hay nombre visible. Convierte el texto en contornos para usar el logo completo en los correos."
 +  }
 +}
