@@ -17,28 +17,28 @@ Kuraka-Adds-Es: Los agentes responden comentarios, reseñas de Google y mensajes
  cmd/inboxes.go                                |  47 ++
  cmd/init.go                                   |  16 +
  cmd/main.go                                   |   1 +
- cmd/social_webhook.go                         | 479 ++++++++++++++++++
+ cmd/social_webhook.go                         | 548 ++++++++++++++++++
  frontend/apps/main/src/api/index.js           |   5 +
  .../apps/main/src/constants/channelIcons.js   |   5 +-
  .../src/features/conversation/ReplyBox.vue    |  13 +
- .../conversation/message/MessageBubble.vue    |  97 +++-
+ .../conversation/message/MessageBubble.vue    | 138 ++++-
  .../conversation/message/MessageList.vue      |   2 +
- .../conversation/social/SocialThreadCard.vue  | 111 ++++
+ .../conversation/social/SocialThreadCard.vue  | 114 ++++
  .../conversation/social/socialThread.js       |  52 ++
  .../conversation/social/socialThread.test.js  |  21 +
  .../main/src/views/admin/inbox/EditInbox.vue  |   1 +
  .../main/src/views/admin/inbox/InboxList.vue  |   3 +-
- i18n/en-US.json                               |  33 ++
- i18n/es-ES.json                               |  33 ++
+ i18n/en-US.json                               |  39 +-
+ i18n/es-ES.json                               |  39 +-
  internal/conversation/message.go              |   7 +-
  internal/conversation/social.go               |  71 +++
- internal/inbox/channel/social/social.go       | 309 +++++++++++
+ internal/inbox/channel/social/social.go       | 309 ++++++++++
  internal/inbox/channel/social/social_test.go  | 103 ++++
  internal/inbox/inbox.go                       |  10 +-
  internal/inbox/models/models.go               |   4 +-
  internal/kuraka/migrate.go                    |  15 +-
  schema.sql                                    |   2 +-
- 25 files changed, 1430 insertions(+), 14 deletions(-)
+ 25 files changed, 1553 insertions(+), 16 deletions(-)
  create mode 100644 cmd/social_webhook.go
  create mode 100644 frontend/apps/main/src/features/conversation/social/SocialThreadCard.vue
  create mode 100644 frontend/apps/main/src/features/conversation/social/socialThread.js
@@ -193,10 +193,10 @@ index 5d9bd051..e4c3cbf9 100644
  	conversation.SetWhatsAppTemplateStore(waTemplates)
 diff --git a/cmd/social_webhook.go b/cmd/social_webhook.go
 new file mode 100644
-index 00000000..4962ac01
+index 00000000..a91edfbe
 --- /dev/null
 +++ b/cmd/social_webhook.go
-@@ -0,0 +1,479 @@
+@@ -0,0 +1,548 @@
 +package main
 +
 +import (
@@ -306,6 +306,31 @@ index 00000000..4962ac01
 +}
 +
 +// socialContent is a message's text, with what it carries named after it.
++// socialLog is what Libredesk keeps of a message beyond Rizamo's current state,
++// in meta.social_log: earlier texts and who deleted it. Rizamo's deliveries
++// replace meta.social whole, so this lives beside it.
++type socialLog struct {
++	History   []socialVersion `json:"history,omitempty"`
++	DeletedAt string          `json:"deleted_at,omitempty"`
++	DeletedBy string          `json:"deleted_by,omitempty"`
++}
++
++type socialVersion struct {
++	Text string `json:"text"`
++	At   string `json:"at"`
++}
++
++// maxSocialHistory caps the earlier texts kept per message.
++const maxSocialHistory = 20
++
++func readSocialLog(meta []byte) socialLog {
++	var m struct {
++		Log socialLog `json:"social_log"`
++	}
++	_ = json.Unmarshal(meta, &m)
++	return m.Log
++}
++
 +func socialContent(m socialChannel.Message) string {
 +	parts := []string{strings.TrimSpace(m.Text)}
 +	for _, a := range m.Attachments {
@@ -412,10 +437,7 @@ index 00000000..4962ac01
 +		if m.ID == "" || len(m.ID) > 200 {
 +			continue
 +		}
-+		meta, err := json.Marshal(m.Meta())
-+		if err != nil {
-+			return err
-+		}
++		metaMap := m.Meta()
 +		content := socialContent(m)
 +		status := cmodels.MessageStatusSent
 +		if m.Status == "failed" {
@@ -435,20 +457,45 @@ index 00000000..4962ac01
 +			}
 +		}
 +		var existing struct {
-+			UUID    string `db:"uuid"`
-+			Type    string `db:"type"`
-+			Content string `db:"content"`
-+			Status  string `db:"status"`
-+			Meta    string `db:"meta"`
++			UUID        string `db:"uuid"`
++			Type        string `db:"type"`
++			Content     string `db:"content"`
++			TextContent string `db:"text_content"`
++			Status      string `db:"status"`
++			Meta        string `db:"meta"`
 +		}
-+		err = app.db.Get(&existing, `SELECT uuid, type, content, status, COALESCE(meta, '{}'::jsonb)::text AS meta FROM conversation_messages
++		err := app.db.Get(&existing, `SELECT uuid, type, content, COALESCE(text_content, '') AS text_content, status,
++			COALESCE(meta, '{}'::jsonb)::text AS meta FROM conversation_messages
 +			WHERE source_id = $1 AND (conversation_id = $2 OR reply_conversation_id = $2) ORDER BY id LIMIT 1`, m.ID, conv.ID)
 +		if err == nil {
++			log, logged := readSocialLog([]byte(existing.Meta)), false
 +			if existing.Type != cmodels.MessageOutgoing {
 +				status = existing.Status
++				switch {
++				case m.Deleted && strings.TrimSpace(m.Text) == "":
++					// A deleted comment keeps its last text, so agents still see what was said.
++					content = existing.Content
++				case content != existing.Content && strings.TrimSpace(existing.TextContent) != "":
++					// The author edited it: the earlier text goes to its history.
++					log.History = append(log.History, socialVersion{Text: existing.TextContent, At: time.Now().UTC().Format(time.RFC3339)})
++					if len(log.History) > maxSocialHistory {
++						log.History = log.History[len(log.History)-maxSocialHistory:]
++					}
++					logged = true
++				}
 +			} else {
 +				// A reply keeps what the agent wrote; the network has it as text.
 +				content = existing.Content
++			}
++			if m.Deleted && log.DeletedAt == "" {
++				log.DeletedAt, logged = time.Now().UTC().Format(time.RFC3339), true
++			}
++			if logged {
++				metaMap["social_log"] = log
++			}
++			meta, err := json.Marshal(metaMap)
++			if err != nil {
++				return err
 +			}
 +			var updated string
 +			if err := app.db.Get(&updated, `UPDATE conversation_messages SET content = $2,
@@ -471,6 +518,10 @@ index 00000000..4962ac01
 +		}
 +		if m.Deleted {
 +			continue
++		}
++		meta, err := json.Marshal(metaMap)
++		if err != nil {
++			return err
 +		}
 +		msg := cmodels.Message{
 +			Channel:          rec.Channel,
@@ -611,18 +662,24 @@ index 00000000..4962ac01
 +		return sendErrorEnvelope(r, err)
 +	}
 +	// The message is the opened conversation's, or one merged into it.
-+	var shown bool
-+	if err := app.db.Get(&shown, `SELECT EXISTS (SELECT 1 FROM conversations WHERE id = $1 AND (id = $2 OR merged_into_id = $2))`,
-+		msg.ConversationID, conv.ID); err != nil {
++	// get-message leaves out source_id, the message's id on its network.
++	var row struct {
++		Shown    bool   `db:"shown"`
++		SourceID string `db:"source_id"`
++	}
++	if err := app.db.Get(&row, `SELECT EXISTS (SELECT 1 FROM conversations WHERE id = $1 AND (id = $2 OR merged_into_id = $2)) AS shown,
++		COALESCE((SELECT source_id FROM conversation_messages WHERE uuid = $3), '') AS source_id`,
++		msg.ConversationID, conv.ID, msg.UUID); err != nil {
 +		return sendErrorEnvelope(r, err)
 +	}
++	shown, sourceID := row.Shown, row.SourceID
 +	var meta struct {
 +		Social struct {
 +			Deleted bool `json:"deleted"`
 +		} `json:"social"`
 +	}
 +	_ = json.Unmarshal(msg.Meta, &meta)
-+	if !shown || !msg.SourceID.Valid || msg.SourceID.String == "" || meta.Social.Deleted {
++	if !shown || sourceID == "" || meta.Social.Deleted {
 +		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("globals.messages.badRequest"), nil, envelope.InputError)
 +	}
 +	ch, thread, err := socialThreadOf(app, func() (cconv.SocialThread, error) { return app.conversation.GetSocialThread(msg.ConversationID) })
@@ -634,22 +691,30 @@ index 00000000..4962ac01
 +	}
 +	ctx, cancel := context.WithTimeout(r.RequestCtx, 30*time.Second)
 +	defer cancel()
-+	var patch map[string]any
++	var (
++		patch map[string]any
++		log   *socialLog
++	)
 +	switch in.Action {
 +	case "hide", "unhide":
 +		var m socialChannel.Message
-+		if m, err = ch.SetHidden(ctx, thread.ID, msg.SourceID.String, in.Action == "hide"); err == nil {
++		if m, err = ch.SetHidden(ctx, thread.ID, sourceID, in.Action == "hide"); err == nil {
 +			patch = map[string]any{"hidden": m.Hidden}
 +		}
 +	case "like", "unlike":
 +		var m socialChannel.Message
-+		if m, err = ch.SetLiked(ctx, thread.ID, msg.SourceID.String, in.Action == "like", msg.UUID+":"+in.Action); err == nil {
++		if m, err = ch.SetLiked(ctx, thread.ID, sourceID, in.Action == "like", msg.UUID+":"+in.Action); err == nil {
 +			patch = map[string]any{"liked": m.Liked}
 +		}
 +	case "delete":
 +		var threadDeleted bool
-+		if threadDeleted, err = ch.Delete(ctx, thread.ID, msg.SourceID.String); err == nil {
++		if threadDeleted, err = ch.Delete(ctx, thread.ID, sourceID); err == nil {
 +			patch = map[string]any{"deleted": true}
++			auser := r.RequestCtx.UserValue("user").(amodels.User)
++			l := readSocialLog(msg.Meta)
++			l.DeletedAt = time.Now().UTC().Format(time.RFC3339)
++			l.DeletedBy = strings.TrimSpace(auser.FirstName + " " + auser.LastName)
++			log = &l
 +			if threadDeleted {
 +				if _, err := app.db.Exec(`UPDATE kuraka_social_threads SET deleted = true, updated_at = NOW() WHERE conversation_id = $1`, msg.ConversationID); err != nil {
 +					app.lo.Error("error marking social thread deleted", "conversation_id", msg.ConversationID, "error", err)
@@ -667,10 +732,14 @@ index 00000000..4962ac01
 +		}
 +		return r.SendErrorEnvelope(fasthttp.StatusBadGateway, app.i18n.T("kuraka.socialActionFailed"), nil, envelope.GeneralError)
 +	}
-+	raw, _ := json.Marshal(map[string]any{"social": patch})
++	set := map[string]any{"social": patch}
++	if log != nil {
++		set["social_log"] = log
++	}
++	raw, _ := json.Marshal(set)
 +	var updated string
 +	if err := app.db.Get(&updated, `UPDATE conversation_messages SET meta = jsonb_set(COALESCE(meta, '{}'::jsonb), '{social}',
-+		COALESCE(meta->'social', '{}'::jsonb) || ($2::jsonb->'social')), updated_at = NOW() WHERE uuid = $1 RETURNING meta::text`, msg.UUID, raw); err != nil {
++		COALESCE(meta->'social', '{}'::jsonb) || ($2::jsonb->'social')) || ($2::jsonb - 'social'), updated_at = NOW() WHERE uuid = $1 RETURNING meta::text`, msg.UUID, raw); err != nil {
 +		return sendErrorEnvelope(r, err)
 +	}
 +	broadcastSocialUpdate(app, msg.ConversationID, msg.UUID, map[string]any{"meta": json.RawMessage(updated)})
@@ -749,20 +818,42 @@ index 527f2695..55d605d6 100644
      // Require at least one recipient in `to`.
      if (!to.value.trim()) {
 diff --git a/frontend/apps/main/src/features/conversation/message/MessageBubble.vue b/frontend/apps/main/src/features/conversation/message/MessageBubble.vue
-index e1e65df6..38b0c065 100644
+index e1e65df6..a0c8853c 100644
 --- a/frontend/apps/main/src/features/conversation/message/MessageBubble.vue
 +++ b/frontend/apps/main/src/features/conversation/message/MessageBubble.vue
-@@ -52,7 +52,42 @@
+@@ -52,7 +52,64 @@
          >
            {{ sourceLabel }}
          </span>
 +        <span
 +          v-for="badge in socialBadges"
 +          :key="badge"
-+          class="rounded border border-border px-1.5 text-[11px] leading-4 text-muted-foreground"
++          class="rounded border border-border px-1.5 text-[11px] leading-4"
++          :class="badge === 'kuraka.socialDeletedBadge' ? 'border-destructive/40 text-destructive' : 'text-muted-foreground'"
 +        >
 +          {{ t(badge) }}
 +        </span>
++        <!-- Kuraka: earlier texts of a comment its author edited. -->
++        <Popover v-if="socialHistory.length">
++          <PopoverTrigger as-child>
++            <button
++              type="button"
++              class="rounded border border-border px-1.5 text-[11px] leading-4 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
++              :aria-label="t('kuraka.socialHistory')"
++            >
++              {{ t('kuraka.socialEdited') }}
++            </button>
++          </PopoverTrigger>
++          <PopoverContent align="start" class="w-80 p-3 text-sm">
++            <p class="mb-2 text-xs font-medium text-muted-foreground">{{ t('kuraka.socialHistory') }}</p>
++            <ol class="max-h-72 space-y-3 overflow-y-auto">
++              <li v-for="(version, i) in socialHistory" :key="i" class="space-y-0.5">
++                <p class="whitespace-pre-wrap break-words">{{ version.text }}</p>
++                <p class="text-xs text-muted-foreground">{{ t('kuraka.socialHistoryReplaced', { date: formatFullTimestamp(version.at) }) }}</p>
++              </li>
++            </ol>
++          </PopoverContent>
++        </Popover>
          <div class="ml-auto flex items-center gap-1">
 +          <!-- Kuraka: moderation of a social comment on its network. -->
 +          <div
@@ -795,16 +886,21 @@ index e1e65df6..38b0c065 100644
            <!-- Delete note menu (private notes, appears on hover) -->
            <div
              v-if="canDeleteNote"
-@@ -92,7 +127,7 @@
+@@ -91,7 +148,12 @@
+         class="flex flex-col message-bubble"
          :class="bubbleClasses"
        >
-         <div v-if="isDeleted" class="text-sm italic text-muted-foreground">
--          {{ message.content }}
-+          {{ socialMeta?.deleted ? t('kuraka.socialDeletedText') : message.content }}
+-        <div v-if="isDeleted" class="text-sm italic text-muted-foreground">
++        <!-- Kuraka: a comment deleted on its network keeps its text for agents, struck through. -->
++        <div v-if="socialMeta?.deleted" class="space-y-1 text-sm">
++          <p v-if="socialDeletedContent" class="whitespace-pre-wrap break-words text-muted-foreground line-through">{{ socialDeletedContent }}</p>
++          <p class="text-xs italic text-muted-foreground">{{ socialDeletedNote }}</p>
++        </div>
++        <div v-else-if="isDeleted" class="text-sm italic text-muted-foreground">
+           {{ message.content }}
          </div>
          <template v-else>
-           <!-- Message Envelope -->
-@@ -258,6 +293,19 @@
+@@ -258,6 +320,19 @@
        </AlertDialogFooter>
      </AlertDialogContent>
    </AlertDialog>
@@ -824,7 +920,15 @@ index e1e65df6..38b0c065 100644
  </template>
  
  <script setup>
-@@ -311,6 +359,10 @@ import { containsQuoteMarkers } from '@shared-ui/utils/quotedContent.js'
+@@ -299,6 +374,7 @@ import { Button } from '@shared-ui/components/ui/button'
+ import { Tooltip, TooltipContent, TooltipTrigger } from '@shared-ui/components/ui/tooltip'
+ import { Spinner } from '@shared-ui/components/ui/spinner'
+ import { formatMessageTimestamp, formatFullTimestamp } from '@shared-ui/utils/datetime.js'
++import { Popover, PopoverContent, PopoverTrigger } from '@shared-ui/components/ui/popover'
+ import { Avatar, AvatarFallback, AvatarImage } from '@shared-ui/components/ui/avatar'
+ import { Letter } from 'vue-letter'
+ import { allowedCssProperties } from 'lettersanitizer'
+@@ -311,6 +387,10 @@ import { containsQuoteMarkers } from '@shared-ui/utils/quotedContent.js'
  import { getMessageDeliveryStatus } from './messageDeliveryStatus.js'
  import { messageSourceLabel } from '@main/features/conversation/merge/mergeLabels.js'
  import { delayedLoading } from '@main/utils/delayed-loading'
@@ -835,7 +939,7 @@ index e1e65df6..38b0c065 100644
  
  const extendedCssProperties = [...allowedCssProperties, 'transform', 'transform-origin']
  // The sanitizer has no strikethrough tag, so these are rewritten to a styled span it keeps.
-@@ -365,6 +417,43 @@ const userStore = useUserStore()
+@@ -365,6 +445,56 @@ const userStore = useUserStore()
  
  const alertOpen = ref(false)
  
@@ -845,8 +949,21 @@ index e1e65df6..38b0c065 100644
 +const socialBadges = computed(() => {
 +  const s = socialMeta.value
 +  if (!s) return []
-+  if (s.deleted) return []
++  if (s.deleted) return ['kuraka.socialDeletedBadge']
 +  return [s.hidden && 'kuraka.socialHiddenBadge', s.liked && 'kuraka.socialLikedBadge'].filter(Boolean)
++})
++const socialLog = computed(() => props.message.meta?.social_log || {})
++// Newest first.
++const socialHistory = computed(() => [...(socialLog.value.history || [])].reverse())
++const socialDeletedContent = computed(() => {
++  const text = (props.message.text_content || props.message.content || '').trim()
++  return text === '[message]' ? '' : text
++})
++const socialDeletedNote = computed(() => {
++  const { deleted_at: at, deleted_by: by } = socialLog.value
++  if (at && by) return t('kuraka.socialDeletedBy', { name: by, date: formatFullTimestamp(at) })
++  if (at) return t('kuraka.socialDeletedOn', { date: formatFullTimestamp(at) })
++  return t('kuraka.socialDeletedText')
 +})
 +const socialActions = computed(() => {
 +  const s = socialMeta.value
@@ -879,7 +996,7 @@ index e1e65df6..38b0c065 100644
  const deleteNote = () => {
    const conversationUUID = convStore.current?.uuid
    if (!conversationUUID) return
-@@ -400,6 +489,10 @@ watch(
+@@ -400,6 +530,10 @@ watch(
  )
  
  const getFullName = computed(() => {
@@ -890,7 +1007,7 @@ index e1e65df6..38b0c065 100644
    const author = props.message.author ?? {}
    const firstName = author.first_name ?? 'User'
    const lastName = author.last_name ?? ''
-@@ -449,7 +542,7 @@ const bubbleClasses = computed(() => ({
+@@ -449,7 +583,7 @@ const bubbleClasses = computed(() => ({
  }))
  
  const isPrivateMessage = computed(() => isOutgoing.value && props.message.private)
@@ -921,74 +1038,76 @@ index 9bb3749c..685d12eb 100644
  import { delayedLoading } from '@main/utils/delayed-loading'
 diff --git a/frontend/apps/main/src/features/conversation/social/SocialThreadCard.vue b/frontend/apps/main/src/features/conversation/social/SocialThreadCard.vue
 new file mode 100644
-index 00000000..e7650f6b
+index 00000000..5953f9e5
 --- /dev/null
 +++ b/frontend/apps/main/src/features/conversation/social/SocialThreadCard.vue
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,114 @@
 +<template>
 +  <!-- Kuraka: what a social conversation answers, a post or a review. -->
-+  <section
-+    v-if="thread"
-+    class="mx-auto my-4 max-w-2xl rounded-lg border border-border bg-card p-3 text-sm"
-+    :aria-label="t('kuraka.socialThreadLabel')"
-+  >
-+    <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-+      <span class="font-medium text-foreground">{{ t(kindKey) }}</span>
-+      <span>{{ networkName }}</span>
-+      <span v-if="account">· {{ account }}</span>
-+      <span
-+        v-if="thread.deleted"
-+        class="rounded border border-destructive/40 px-1.5 leading-4 text-destructive"
-+      >
-+        {{ t('kuraka.socialDeletedBadge') }}
-+      </span>
-+      <span v-else-if="windowClosed" class="rounded border border-border px-1.5 leading-4">
-+        {{ t('kuraka.socialWindowClosedBadge') }}
-+      </span>
-+    </div>
-+
-+    <div v-if="review" class="mt-2 space-y-1">
-+      <p v-if="review.rating" class="flex items-center gap-1" :aria-label="t('kuraka.socialRating', { rating: review.rating })">
-+        <Star
-+          v-for="n in 5"
-+          :key="n"
-+          :size="14"
-+          aria-hidden="true"
-+          :class="n <= review.rating ? 'fill-current text-foreground' : 'text-muted-foreground'"
-+        />
-+      </p>
-+      <p v-if="review.location" class="text-muted-foreground">{{ review.location }}</p>
-+      <p v-if="replyState" class="text-xs text-muted-foreground">{{ replyState }}</p>
-+    </div>
-+
-+    <div v-else-if="post" class="mt-2 flex gap-3">
-+      <img
-+        v-if="post.thumbnail_url && showThumb"
-+        :src="post.thumbnail_url"
-+        alt=""
-+        referrerpolicy="no-referrer"
-+        loading="lazy"
-+        class="size-14 shrink-0 rounded object-cover"
-+        @error="showThumb = false"
-+      />
-+      <div class="min-w-0 space-y-1">
-+        <p v-if="post.caption" class="line-clamp-3 whitespace-pre-wrap break-words">{{ post.caption }}</p>
-+        <p v-else class="italic text-muted-foreground">{{ t('kuraka.socialNoCaption') }}</p>
-+        <a
-+          v-if="safeURL(post.url)"
-+          :href="safeURL(post.url)"
-+          target="_blank"
-+          rel="noopener noreferrer"
-+          class="inline-flex items-center gap-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
++  <!-- Padding, not margin: a top margin would pass through the list and make it scroll on open. -->
++  <div v-if="thread" class="pb-4 pt-4">
++    <section
++      class="mx-auto max-w-2xl rounded-lg border border-border bg-card p-3 text-sm"
++      :aria-label="t('kuraka.socialThreadLabel')"
++    >
++      <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
++        <span class="font-medium text-foreground">{{ t(kindKey) }}</span>
++        <span>{{ networkName }}</span>
++        <span v-if="account">· {{ account }}</span>
++        <span
++          v-if="thread.deleted"
++          class="rounded border border-destructive/40 px-1.5 leading-4 text-destructive"
 +        >
-+          {{ t('kuraka.socialOpenPost') }}
-+          <ExternalLink :size="12" aria-hidden="true" />
-+        </a>
++          {{ t('kuraka.socialDeletedBadge') }}
++        </span>
++        <span v-else-if="windowClosed" class="rounded border border-border px-1.5 leading-4">
++          {{ t('kuraka.socialWindowClosedBadge') }}
++        </span>
 +      </div>
-+    </div>
 +
-+    <p v-if="publicNote" class="mt-2 text-xs text-muted-foreground">{{ publicNote }}</p>
-+  </section>
++      <div v-if="review" class="mt-2 space-y-1">
++        <p v-if="review.rating" class="flex items-center gap-1" :aria-label="t('kuraka.socialRating', { rating: review.rating })">
++          <Star
++            v-for="n in 5"
++            :key="n"
++            :size="14"
++            aria-hidden="true"
++            :class="n <= review.rating ? 'fill-current text-foreground' : 'text-muted-foreground'"
++          />
++        </p>
++        <p v-if="review.location" class="text-muted-foreground">{{ review.location }}</p>
++        <p v-if="replyState" class="text-xs text-muted-foreground">{{ replyState }}</p>
++      </div>
++
++      <div v-else-if="post" class="mt-2 flex gap-3">
++        <img
++          v-if="post.thumbnail_url && showThumb"
++          :src="post.thumbnail_url"
++          alt=""
++          referrerpolicy="no-referrer"
++          loading="lazy"
++          class="size-14 shrink-0 rounded object-cover"
++          @error="showThumb = false"
++        />
++        <div class="min-w-0 space-y-1">
++          <p v-if="post.caption" class="line-clamp-3 whitespace-pre-wrap break-words">{{ post.caption }}</p>
++          <p v-else class="italic text-muted-foreground">{{ t('kuraka.socialNoCaption') }}</p>
++          <a
++            v-if="safeURL(post.url)"
++            :href="safeURL(post.url)"
++            target="_blank"
++            rel="noopener noreferrer"
++            class="inline-flex items-center gap-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
++          >
++            {{ t('kuraka.socialOpenPost') }}
++            <ExternalLink :size="12" aria-hidden="true" />
++          </a>
++        </div>
++      </div>
++
++      <p v-if="publicNote" class="mt-2 text-xs text-muted-foreground">{{ publicNote }}</p>
++    </section>
++  </div>
 +</template>
 +
 +<script setup>
@@ -997,6 +1116,7 @@ index 00000000..e7650f6b
 +import { ExternalLink, Star } from 'lucide-vue-next'
 +import { useConversationStore } from '@main/stores/conversation'
 +import { socialThread, socialWindowClosed, watchSocialThread } from './socialThread.js'
++
 +
 +const NETWORKS = {
 +  instagram: 'Instagram', facebook: 'Facebook', threads: 'Threads', linkedin: 'LinkedIn', tiktok: 'TikTok',
@@ -1148,10 +1268,18 @@ index 4960ee2a..dae4b7a8 100644
  
  const columns = [
 diff --git a/i18n/en-US.json b/i18n/en-US.json
-index 19db717c..3cfddb3d 100644
+index 19db717c..aa19d532 100644
 --- a/i18n/en-US.json
 +++ b/i18n/en-US.json
-@@ -1662,6 +1662,39 @@
+@@ -1650,7 +1650,6 @@
+   "kuraka.groupByWeight": "Group by weight",
+   "kuraka.hour": "1 hour",
+   "kuraka.hoursSinceTagAdded": "Hours since tag added",
+-  "kuraka.inboxesManagedInKuraka": "Kuraka creates and manages your mail inboxes. Change them in Kuraka; edits here can stop mail from arriving.",
+   "kuraka.instagram": "Instagram",
+   "kuraka.instagramHelp": "Direct messages to your Instagram professional account.",
+   "kuraka.layoutGroups": "Groups",
+@@ -1662,6 +1661,39 @@
    "kuraka.metaInstagramId": "Instagram account ID",
    "kuraka.metaInstagramIdHelp": "The Instagram professional account linked to your Facebook Page.",
    "kuraka.metaNoFiles": "This inbox can only send text. Remove the files and send again.",
@@ -1191,11 +1319,31 @@ index 19db717c..3cfddb3d 100644
    "kuraka.metaNoRecipient": "This person has not written to this Page yet. Meta only lets you reply to people who wrote first.",
    "kuraka.metaPageId": "Facebook Page ID",
    "kuraka.metaPageIdHelp": "In Meta Business Suite, Settings, Page info.",
+@@ -1677,6 +1709,11 @@
+   "kuraka.sortTeamInboxes": "Sort team inboxes",
+   "kuraka.sortWeight": "By weight",
+   "kuraka.switchInbox": "Switch inbox",
++  "kuraka.socialEdited": "Edited",
++  "kuraka.socialHistory": "Earlier versions",
++  "kuraka.socialHistoryReplaced": "Changed on {date}",
++  "kuraka.socialDeletedBy": "{name} deleted it on the network on {date}.",
++  "kuraka.socialDeletedOn": "Deleted on the network on {date}.",
+   "kuraka.teamAutoAssignInstant": "Assign instantly",
+   "kuraka.teamAutoAssignInstantHelp": "Give a conversation to an agent as soon as it reaches this team.",
+   "kuraka.teamAutoAssignInterval": "Check pending conversations every",
 diff --git a/i18n/es-ES.json b/i18n/es-ES.json
-index 1283ee85..2e859205 100644
+index 1283ee85..dee21a6c 100644
 --- a/i18n/es-ES.json
 +++ b/i18n/es-ES.json
-@@ -905,6 +905,39 @@
+@@ -893,7 +893,6 @@
+   "kuraka.groupByWeight": "Agrupar por peso",
+   "kuraka.hour": "1 hora",
+   "kuraka.hoursSinceTagAdded": "Horas desde que se agregó la etiqueta",
+-  "kuraka.inboxesManagedInKuraka": "Kuraka crea y administra tus buzones de correo. Cámbialos desde Kuraka; un cambio aquí puede hacer que el correo deje de llegar.",
+   "kuraka.instagram": "Instagram",
+   "kuraka.instagramHelp": "Mensajes directos de tu cuenta profesional de Instagram.",
+   "kuraka.layoutGroups": "Grupos",
+@@ -905,6 +904,39 @@
    "kuraka.metaInstagramId": "ID de la cuenta de Instagram",
    "kuraka.metaInstagramIdHelp": "La cuenta profesional de Instagram vinculada a tu página de Facebook.",
    "kuraka.metaNoFiles": "Este buzón solo puede enviar texto. Quita los archivos y envía de nuevo.",
@@ -1235,6 +1383,18 @@ index 1283ee85..2e859205 100644
    "kuraka.metaNoRecipient": "Esta persona aún no le escribió a esta página. Meta solo deja responder a quien escribió primero.",
    "kuraka.metaPageId": "ID de la página de Facebook",
    "kuraka.metaPageIdHelp": "En Meta Business Suite, Configuración, Información de la página.",
+@@ -920,6 +952,11 @@
+   "kuraka.sortTeamInboxes": "Ordenar bandejas de equipo",
+   "kuraka.sortWeight": "Por peso",
+   "kuraka.switchInbox": "Cambiar de buzón",
++  "kuraka.socialEdited": "Editado",
++  "kuraka.socialHistory": "Versiones anteriores",
++  "kuraka.socialHistoryReplaced": "Cambió el {date}",
++  "kuraka.socialDeletedBy": "{name} lo eliminó en la red el {date}.",
++  "kuraka.socialDeletedOn": "Se eliminó en la red el {date}.",
+   "kuraka.teamAutoAssignInstant": "Asignar al instante",
+   "kuraka.teamAutoAssignInstantHelp": "Pasar una conversación a un agente apenas llega a este equipo.",
+   "kuraka.teamAutoAssignInterval": "Revisar pendientes cada",
 diff --git a/internal/conversation/message.go b/internal/conversation/message.go
 index c2882f7b..62acc5b2 100644
 --- a/internal/conversation/message.go
