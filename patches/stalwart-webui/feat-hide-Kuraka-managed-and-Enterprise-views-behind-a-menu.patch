@@ -95,7 +95,7 @@ index 9d94b9f..9e0b7af 100644
      });
  
 diff --git a/src/i18n/en.json b/src/i18n/en.json
-index 3ff13f4..714f400 100644
+index f143dbf..621f44e 100644
 --- a/src/i18n/en.json
 +++ b/src/i18n/en.json
 @@ -1218,5 +1218,8 @@
