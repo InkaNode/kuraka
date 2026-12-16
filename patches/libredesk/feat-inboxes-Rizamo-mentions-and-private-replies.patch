@@ -1,0 +1,645 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kuraka <kuraka@localhost>
+Date: Wed, 16 Dec 2026 13:22:34 -0500
+Subject: [PATCH] feat(inboxes): Rizamo mentions and private replies
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Kuraka-Severity: normal
+Kuraka-Missing-En: Social inboxes do not show mentions of the account, and agents cannot answer an Instagram or Facebook comment privately.
+Kuraka-Missing-Es: Las bandejas sociales no muestran las menciones de la cuenta y los agentes no pueden responder en privado un comentario de Instagram o Facebook.
+Kuraka-Adds-En: Social inboxes for mentions on Instagram, Facebook and TikTok, with where the mention is and a link to the post, and a private reply to Instagram and Facebook comments, once per comment.
+Kuraka-Adds-Es: Bandejas sociales de menciones en Instagram, Facebook y TikTok, con dónde está la mención y el enlace a la publicación, y respuesta en privado a los comentarios de Instagram y Facebook, una por comentario.
+---
+ cmd/handlers.go                               |  1 +
+ cmd/social_webhook.go                         | 85 ++++++++++++++++++-
+ frontend/apps/main/src/api/index.js           |  5 ++
+ .../main/src/components/icons/InboxIcon.vue   |  6 +-
+ .../social/SocialPrivateReply.vue             | 85 +++++++++++++++++++
+ .../conversation/social/SocialThreadCard.vue  | 28 +++++-
+ .../conversation/social/socialThread.js       | 12 +++
+ .../conversation/social/socialThread.test.js  | 17 +++-
+ .../main/src/utils/kuraka-inbox-groups.js     |  2 +-
+ .../src/utils/kuraka-inbox-groups.test.js     |  5 ++
+ i18n/en-US.json                               | 15 ++++
+ i18n/es-ES.json                               | 15 ++++
+ internal/inbox/channel/social/social.go       | 28 +++++-
+ internal/inbox/channel/social/social_test.go  | 52 +++++++++++-
+ 14 files changed, 344 insertions(+), 12 deletions(-)
+ create mode 100644 frontend/apps/main/src/features/conversation/social/SocialPrivateReply.vue
+
+diff --git a/cmd/handlers.go b/cmd/handlers.go
+index 758c8077..10c1f0b2 100644
+--- a/cmd/handlers.go
++++ b/cmd/handlers.go
+@@ -419,6 +419,7 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
+ 	g.POST("/webhooks/social/{inbox_id}", handleSocialWebhook)
+ 	g.GET("/api/v1/conversations/{uuid}/social", perm(handleGetSocialThread, "conversations:read"))
+ 	g.POST("/api/v1/conversations/{cuuid}/messages/{uuid}/social", perm(handleSocialMessageAction, "messages:write"))
++	g.POST("/api/v1/conversations/{uuid}/social/private-reply", perm(handleSocialPrivateReply, "messages:write"))
+ 
+ 	g.GET("/api/v1/whatsapp/contacts/{contact_id}/open-conversation", perm(handleGetWhatsAppOpenConversation, "conversations:read"))
+ 
+diff --git a/cmd/social_webhook.go b/cmd/social_webhook.go
+index a91edfbe..72342377 100644
+--- a/cmd/social_webhook.go
++++ b/cmd/social_webhook.go
+@@ -43,6 +43,8 @@ type socialEnvelope struct {
+ 		Contact           *socialChannel.Person `json:"contact"`
+ 		Post              json.RawMessage       `json:"post"`
+ 		Review            json.RawMessage       `json:"review"`
++		Mention           json.RawMessage       `json:"mention"`
++		PrivateReply      json.RawMessage       `json:"private_reply"`
+ 		Deleted           bool                  `json:"deleted"`
+ 	} `json:"thread"`
+ 	Messages []socialChannel.Message `json:"messages"`
+@@ -212,9 +214,15 @@ func ingestSocialThread(app *App, rec imodels.Inbox, env socialEnvelope) error {
+ 	if len(post) == 0 || string(post) == "null" {
+ 		post = old["post"]
+ 	}
++	// A private reply is never taken back, so a delivery read before it went keeps it.
++	privateReply := env.Thread.PrivateReply
++	if len(privateReply) == 0 || string(privateReply) == "null" {
++		privateReply = old["private_reply"]
++	}
+ 	data, err := json.Marshal(map[string]any{"root_message_id": env.Thread.RootMessageID, "post_id": env.Thread.PostID,
+ 		"network_post_id": env.Thread.NetworkPostID, "reply_window_ends_at": env.Thread.ReplyWindowEndsAt,
+-		"contact": env.Thread.Contact, "post": post, "review": env.Thread.Review})
++		"contact": env.Thread.Contact, "post": post, "review": env.Thread.Review,
++		"mention": env.Thread.Mention, "private_reply": privateReply})
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -438,7 +446,80 @@ func handleGetSocialThread(r *fastglue.Request) error {
+ 	comment := cfg.Kind == "comment" && !thread.Deleted
+ 	return r.SendEnvelope(map[string]any{"network": cfg.Network, "kind": cfg.Kind, "account_name": cfg.AccountName,
+ 		"account_handle": cfg.AccountHandle, "text_limit": socialChannel.TextLimits[cfg.Network], "thread": thread.Data,
+-		"deleted": thread.Deleted, "actions": map[string]bool{"hide": comment, "like": comment, "delete": comment}})
++		"deleted": thread.Deleted, "actions": map[string]bool{"hide": comment, "like": comment, "delete": comment,
++			"private_reply": cfg.PrivateReplies() && !thread.Deleted}})
++}
++
++// socialPrivateReplyErrors are the relay's refusals an agent gets in their language.
++var socialPrivateReplyErrors = map[string]string{
++	"private_reply_sent":        "kuraka.socialPrivateReplyAlreadySent",
++	"private_reply_expired":     "kuraka.socialPrivateReplyExpired",
++	"private_reply_unsupported": "kuraka.socialPrivateReplyUnsupported",
++	"messages_off":              "kuraka.socialPrivateReplyMessagesOff",
++	"text_too_long":             "kuraka.socialPrivateReplyLength",
++}
++
++// handleSocialPrivateReply answers the comment of a conversation with a direct message.
++func handleSocialPrivateReply(r *fastglue.Request) error {
++	app := r.Context.(*App)
++	badRequest := func(key string) error {
++		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T(key), nil, envelope.InputError)
++	}
++	var in struct {
++		Text string `json:"text"`
++	}
++	if err := r.Decode(&in, "json"); err != nil {
++		return badRequest("errors.parsingRequest")
++	}
++	conv, err := socialAccess(r, r.RequestCtx.UserValue("uuid").(string))
++	if err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++	route := cmp.Or(conv.ReplyConversationUUID, conv.UUID)
++	inboxID := 0
++	ch, thread, err := socialThreadOf(app, func() (cconv.SocialThread, error) {
++		t, err := app.conversation.GetSocialThreadByUUID(route)
++		inboxID = t.InboxID
++		return t, err
++	})
++	if err != nil {
++		return sendErrorEnvelope(r, err)
++	}
++	text := strings.TrimSpace(in.Text)
++	switch {
++	case !ch.Config().PrivateReplies():
++		return badRequest("kuraka.socialPrivateReplyUnsupported")
++	case thread.Deleted:
++		return badRequest("kuraka.socialThreadDeleted")
++	case text == "" || len(text) > 1000:
++		return badRequest("kuraka.socialPrivateReplyLength")
++	}
++	ctx, cancel := context.WithTimeout(r.RequestCtx, 30*time.Second)
++	defer cancel()
++	sent, err := ch.PrivateReply(ctx, thread.ID, text)
++	if err != nil {
++		app.lo.Warn("social private reply failed", "conversation_uuid", route, "error", err)
++		var re *socialChannel.RelayError
++		if errors.As(err, &re) {
++			if key, ok := socialPrivateReplyErrors[re.Code]; ok {
++				return badRequest(key)
++			}
++			if re.Status >= 400 && re.Status < 500 && re.Status != 401 && re.Message != "" {
++				return r.SendErrorEnvelope(fasthttp.StatusBadRequest, re.Message, nil, envelope.InputError)
++			}
++		}
++		return r.SendErrorEnvelope(fasthttp.StatusBadGateway, app.i18n.T("kuraka.socialActionFailed"), nil, envelope.GeneralError)
++	}
++	raw, _ := json.Marshal(sent)
++	unlock := lockSocialThread(inboxID, thread.ID)
++	_, err = app.db.Exec(`UPDATE kuraka_social_threads SET data = jsonb_set(COALESCE(data, '{}'::jsonb), '{private_reply}', $3::jsonb), updated_at = NOW()
++		WHERE inbox_id = $1 AND thread_id = $2`, inboxID, thread.ID, string(raw))
++	unlock()
++	if err != nil {
++		// It went out; the next delivery brings it.
++		app.lo.Error("error storing social private reply", "conversation_uuid", route, "error", err)
++	}
++	return r.SendEnvelope(map[string]any{"private_reply": sent})
+ }
+ 
+ // handleSocialMessageAction hides, likes or deletes a message on its network.
+diff --git a/frontend/apps/main/src/api/index.js b/frontend/apps/main/src/api/index.js
+index a0cb6c89..db3fe78f 100644
+--- a/frontend/apps/main/src/api/index.js
++++ b/frontend/apps/main/src/api/index.js
+@@ -344,6 +344,10 @@ const markConversationAsUnread = (uuid) => http.put(`/api/v1/conversations/${uui
+ const getConversationMessage = (cuuid, uuid) =>
+   http.get(`/api/v1/conversations/${cuuid}/messages/${uuid}`)
+ const getSocialThread = (uuid) => http.get(`/api/v1/conversations/${uuid}/social`)
++const socialPrivateReply = (uuid, text) =>
++  http.post(`/api/v1/conversations/${uuid}/social/private-reply`, { text }, {
++    headers: { 'Content-Type': 'application/json' }
++  })
+ const socialMessageAction = (cuuid, uuid, action) =>
+   http.post(`/api/v1/conversations/${cuuid}/messages/${uuid}/social`, { action })
+ const retryMessage = (cuuid, uuid) =>
+@@ -770,6 +774,7 @@ export default {
+   retryMessage,
+   getSocialThread,
+   socialMessageAction,
++  socialPrivateReply,
+   deleteMessage,
+   createUser,
+   createInbox,
+diff --git a/frontend/apps/main/src/components/icons/InboxIcon.vue b/frontend/apps/main/src/components/icons/InboxIcon.vue
+index 785cc018..b534b9e9 100644
+--- a/frontend/apps/main/src/components/icons/InboxIcon.vue
++++ b/frontend/apps/main/src/components/icons/InboxIcon.vue
+@@ -1,6 +1,6 @@
+ <template>
+   <!-- Kuraka: an inbox's icon. Social inboxes show their network's mark with a small
+-       sign of what they receive: comments, reviews or direct messages. -->
++       sign of what they receive: comments, mentions, reviews or direct messages. -->
+   <span class="relative inline-flex shrink-0" :title="label" aria-hidden="true">
+     <NetworkIcon v-if="network" :network="network" class="size-4" />
+     <component :is="CHANNEL_ICONS[inbox.channel] || Mail" v-else class="size-4" />
+@@ -17,7 +17,7 @@
+ <script setup>
+ import { computed } from 'vue'
+ import { useI18n } from 'vue-i18n'
+-import { Mail, MessageCircle, Send, Star } from 'lucide-vue-next'
++import { AtSign, Mail, MessageCircle, Send, Star } from 'lucide-vue-next'
+ import NetworkIcon from './NetworkIcon.vue'
+ import { CHANNEL_ICONS } from '@main/constants/channelIcons.js'
+ import { SOCIAL_NETWORKS, inboxKind } from '@main/utils/kuraka-inbox-groups'
+@@ -25,7 +25,7 @@ import { SOCIAL_NETWORKS, inboxKind } from '@main/utils/kuraka-inbox-groups'
+ const props = defineProps({ inbox: { type: Object, required: true } })
+ const { t } = useI18n()
+ 
+-const KIND_ICONS = { comment: MessageCircle, review: Star, dm: Send, messenger: Send, instagram: Send }
++const KIND_ICONS = { comment: MessageCircle, mention: AtSign, review: Star, dm: Send, messenger: Send, instagram: Send }
+ 
+ const kind = computed(() => inboxKind(props.inbox).kind)
+ // Meta's Instagram and Messenger inboxes are direct messages too.
+diff --git a/frontend/apps/main/src/features/conversation/social/SocialPrivateReply.vue b/frontend/apps/main/src/features/conversation/social/SocialPrivateReply.vue
+new file mode 100644
+index 00000000..5047dad4
+--- /dev/null
++++ b/frontend/apps/main/src/features/conversation/social/SocialPrivateReply.vue
+@@ -0,0 +1,85 @@
++<template>
++  <!-- Kuraka: the one private reply an Instagram or Facebook comment takes. -->
++  <div class="mt-2">
++    <p v-if="sent" class="text-xs text-muted-foreground">
++      {{ t('kuraka.socialPrivateReplySent', { date: formatFullTimestamp(sent.at) }) }}
++    </p>
++    <Button v-else type="button" variant="outline" size="sm" @click="open = true">
++      {{ t('kuraka.socialPrivateReply') }}
++    </Button>
++
++    <Dialog v-model:open="open">
++      <DialogContent class="sm:max-w-[425px]">
++        <DialogHeader>
++          <DialogTitle>{{ t('kuraka.socialPrivateReply') }}</DialogTitle>
++          <DialogDescription>{{ t('kuraka.socialPrivateReplyHelp') }}</DialogDescription>
++        </DialogHeader>
++        <form @submit.stop.prevent="send">
++          <div class="grid gap-2 py-4">
++            <Textarea v-model="text" rows="5" :aria-label="t('kuraka.socialPrivateReply')" :disabled="busy" />
++            <p class="text-xs" :class="bytes > PRIVATE_REPLY_MAX_BYTES ? 'text-destructive' : 'text-muted-foreground'">
++              {{ t('kuraka.socialPrivateReplyCount', { count: bytes, max: PRIVATE_REPLY_MAX_BYTES }) }}
++            </p>
++            <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
++          </div>
++          <DialogFooter>
++            <Button type="submit" :disabled="busy || !bytes || bytes > PRIVATE_REPLY_MAX_BYTES">
++              {{ t('kuraka.socialPrivateReplySend') }}
++            </Button>
++          </DialogFooter>
++        </form>
++      </DialogContent>
++    </Dialog>
++  </div>
++</template>
++
++<script setup>
++import { computed, ref } from 'vue'
++import { useI18n } from 'vue-i18n'
++import api from '@main/api'
++import { Button } from '@shared-ui/components/ui/button'
++import { Textarea } from '@shared-ui/components/ui/textarea'
++import {
++  Dialog,
++  DialogContent,
++  DialogDescription,
++  DialogFooter,
++  DialogHeader,
++  DialogTitle
++} from '@shared-ui/components/ui/dialog'
++import { formatFullTimestamp } from '@shared-ui/utils/datetime.js'
++import { handleHTTPError } from '@shared-ui/utils/http.js'
++import { PRIVATE_REPLY_MAX_BYTES, loadSocialThread, privateReplyBytes } from './socialThread.js'
++
++const props = defineProps({
++  thread: { type: Object, required: true },
++  uuid: { type: String, required: true }
++})
++
++const { t } = useI18n()
++const open = ref(false)
++const text = ref('')
++const error = ref('')
++const busy = ref(false)
++const justSent = ref(null)
++
++const sent = computed(() => props.thread.thread?.private_reply || justSent.value)
++const bytes = computed(() => privateReplyBytes(text.value))
++
++async function send () {
++  if (busy.value || !bytes.value || bytes.value > PRIVATE_REPLY_MAX_BYTES) return
++  busy.value = true
++  error.value = ''
++  try {
++    const resp = await api.socialPrivateReply(props.uuid, text.value.trim())
++    justSent.value = resp.data.data.private_reply
++    open.value = false
++  } catch (err) {
++    error.value = handleHTTPError(err).message
++  } finally {
++    busy.value = false
++    // Also after a refusal: it may have been sent from somewhere else.
++    loadSocialThread(props.uuid)
++  }
++}
++</script>
+diff --git a/frontend/apps/main/src/features/conversation/social/SocialThreadCard.vue b/frontend/apps/main/src/features/conversation/social/SocialThreadCard.vue
+index 5953f9e5..aeac70f4 100644
+--- a/frontend/apps/main/src/features/conversation/social/SocialThreadCard.vue
++++ b/frontend/apps/main/src/features/conversation/social/SocialThreadCard.vue
+@@ -35,6 +35,20 @@
+         <p v-if="replyState" class="text-xs text-muted-foreground">{{ replyState }}</p>
+       </div>
+ 
++      <div v-else-if="mention" class="mt-2 space-y-1">
++        <p>{{ t(mention.in === 'caption' ? 'kuraka.socialMentionInCaption' : 'kuraka.socialMentionInComment') }}</p>
++        <a
++          v-if="safeURL(mention.url)"
++          :href="safeURL(mention.url)"
++          target="_blank"
++          rel="noopener noreferrer"
++          class="inline-flex items-center gap-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
++        >
++          {{ t('kuraka.socialOpenPost') }}
++          <ExternalLink :size="12" aria-hidden="true" />
++        </a>
++      </div>
++
+       <div v-else-if="post" class="mt-2 flex gap-3">
+         <img
+           v-if="post.thumbnail_url && showThumb"
+@@ -62,6 +76,13 @@
+       </div>
+ 
+       <p v-if="publicNote" class="mt-2 text-xs text-muted-foreground">{{ publicNote }}</p>
++
++      <SocialPrivateReply
++        v-if="thread.kind === 'comment' && (thread.actions?.private_reply || thread.thread?.private_reply)"
++        :key="store.current?.uuid"
++        :thread="thread"
++        :uuid="store.current?.uuid"
++      />
+     </section>
+   </div>
+ </template>
+@@ -71,7 +92,8 @@ import { computed, ref, watch } from 'vue'
+ import { useI18n } from 'vue-i18n'
+ import { ExternalLink, Star } from 'lucide-vue-next'
+ import { useConversationStore } from '@main/stores/conversation'
+-import { socialThread, socialWindowClosed, watchSocialThread } from './socialThread.js'
++import SocialPrivateReply from './SocialPrivateReply.vue'
++import { socialMentionUnanswerable, socialThread, socialWindowClosed, watchSocialThread } from './socialThread.js'
+ 
+ 
+ const NETWORKS = {
+@@ -89,10 +111,11 @@ const showThumb = ref(true)
+ watch(() => store.current?.uuid, () => { showThumb.value = true })
+ 
+ const networkName = computed(() => NETWORKS[thread.value?.network] || thread.value?.network || '')
+-const kindKey = computed(() => ({ review: 'kuraka.socialKindReview', dm: 'kuraka.socialKindDM' })[thread.value?.kind] || 'kuraka.socialKindComment')
++const kindKey = computed(() => ({ review: 'kuraka.socialKindReview', dm: 'kuraka.socialKindDM', mention: 'kuraka.socialKindMention' })[thread.value?.kind] || 'kuraka.socialKindComment')
+ const account = computed(() => thread.value?.account_name || thread.value?.account_handle || '')
+ const post = computed(() => thread.value?.kind === 'comment' ? thread.value?.thread?.post : null)
+ const review = computed(() => thread.value?.kind === 'review' ? thread.value?.thread?.review : null)
++const mention = computed(() => thread.value?.kind === 'mention' ? thread.value?.thread?.mention : null)
+ const windowClosed = computed(() => socialWindowClosed(thread.value))
+ const replyState = computed(() => {
+   const state = review.value?.state
+@@ -100,6 +123,7 @@ const replyState = computed(() => {
+ })
+ const publicNote = computed(() => {
+   if (!thread.value || thread.value.deleted || thread.value.kind === 'dm') return ''
++  if (socialMentionUnanswerable(thread.value)) return t('kuraka.socialMentionNoReply')
+   return t('kuraka.socialPublicReply', { network: networkName.value })
+ })
+ 
+diff --git a/frontend/apps/main/src/features/conversation/social/socialThread.js b/frontend/apps/main/src/features/conversation/social/socialThread.js
+index 4120718f..f16e6405 100644
+--- a/frontend/apps/main/src/features/conversation/social/socialThread.js
++++ b/frontend/apps/main/src/features/conversation/social/socialThread.js
+@@ -43,9 +43,21 @@ export function socialWindowClosed (thread, now = Date.now()) {
+   return !!ends && new Date(ends).getTime() <= now
+ }
+ 
++// TikTok takes replies under comments only, so a mention in a caption has none.
++export function socialMentionUnanswerable (thread) {
++  return thread?.kind === 'mention' && thread.network === 'tiktok' && thread.thread?.mention?.in === 'caption'
++}
++
++export const PRIVATE_REPLY_MAX_BYTES = 1000
++
++export function privateReplyBytes (text) {
++  return new TextEncoder().encode(text.trim()).length
++}
++
+ export function socialReplyBlock (thread, text, now = Date.now()) {
+   if (!thread) return ''
+   if (thread.deleted) return 'kuraka.socialThreadDeleted'
++  if (socialMentionUnanswerable(thread)) return 'kuraka.socialMentionNoReply'
+   if (socialWindowClosed(thread, now)) return 'kuraka.socialWindowClosed'
+   if (thread.text_limit && [...text.trim()].length > thread.text_limit) return 'kuraka.socialTooLong'
+   return ''
+diff --git a/frontend/apps/main/src/features/conversation/social/socialThread.test.js b/frontend/apps/main/src/features/conversation/social/socialThread.test.js
+index 7600244b..2ae2843f 100644
+--- a/frontend/apps/main/src/features/conversation/social/socialThread.test.js
++++ b/frontend/apps/main/src/features/conversation/social/socialThread.test.js
+@@ -1,5 +1,20 @@
+ import { describe, it, expect } from 'vitest'
+-import { socialReplyBlock, socialWindowClosed } from './socialThread.js'
++import { privateReplyBytes, socialReplyBlock, socialWindowClosed } from './socialThread.js'
++
++describe('mentions and private replies', () => {
++  const mention = (network, where) => ({ kind: 'mention', network, thread: { mention: { in: where } } })
++
++  it('blocks replies only to TikTok caption mentions', () => {
++    expect(socialReplyBlock(mention('tiktok', 'caption'), 'hola')).toBe('kuraka.socialMentionNoReply')
++    expect(socialReplyBlock(mention('tiktok', 'comment'), 'hola')).toBe('')
++    expect(socialReplyBlock(mention('instagram', 'caption'), 'hola')).toBe('')
++  })
++
++  it('counts a private reply in bytes', () => {
++    expect(privateReplyBytes(' hola ')).toBe(4)
++    expect(privateReplyBytes('ñ😀')).toBe(6)
++  })
++})
+ 
+ describe('social reply checks', () => {
+   const now = Date.parse('2026-12-14T12:00:00Z')
+diff --git a/frontend/apps/main/src/utils/kuraka-inbox-groups.js b/frontend/apps/main/src/utils/kuraka-inbox-groups.js
+index 7eb21921..27ec1315 100644
+--- a/frontend/apps/main/src/utils/kuraka-inbox-groups.js
++++ b/frontend/apps/main/src/utils/kuraka-inbox-groups.js
+@@ -22,7 +22,7 @@ export const SOCIAL_NETWORKS = {
+   youtube: 'YouTube', google: 'Google', bluesky: 'Bluesky', telegram: 'Telegram'
+ }
+ 
+-const KIND_ORDER = ['email', 'livechat', 'whatsapp', 'messenger', 'instagram', 'comment', 'review', 'dm']
++const KIND_ORDER = ['email', 'livechat', 'whatsapp', 'messenger', 'instagram', 'comment', 'mention', 'review', 'dm']
+ 
+ // Kuraka: what an inbox receives, for the switcher's order and second line.
+ // kind is a key of KIND_ORDER; detail is the address, or network and account.
+diff --git a/frontend/apps/main/src/utils/kuraka-inbox-groups.test.js b/frontend/apps/main/src/utils/kuraka-inbox-groups.test.js
+index 607eca70..5bfd72cc 100644
+--- a/frontend/apps/main/src/utils/kuraka-inbox-groups.test.js
++++ b/frontend/apps/main/src/utils/kuraka-inbox-groups.test.js
+@@ -44,4 +44,9 @@ describe('inboxKind and sortByKind', () => {
+     ]
+     expect(sortByKind(list).map((i) => i.id)).toEqual([4, 2, 5, 3, 1])
+   })
++
++  it('puts mentions between comments and reviews', () => {
++    const list = [social(1, 'A', 'review', 'google'), social(2, 'B', 'mention', 'instagram'), social(3, 'C', 'comment', 'instagram')]
++    expect(sortByKind(list).map((i) => i.id)).toEqual([3, 2, 1])
++  })
+ })
+diff --git a/i18n/en-US.json b/i18n/en-US.json
+index 915ace5c..21fabf6f 100644
+--- a/i18n/en-US.json
++++ b/i18n/en-US.json
+@@ -1687,6 +1687,20 @@
+   "kuraka.socialKindComment": "Comments",
+   "kuraka.socialKindReview": "Review",
+   "kuraka.socialKindDM": "Direct messages",
++  "kuraka.socialKindMention": "Mention",
++  "kuraka.socialMentionInCaption": "Mentioned in the caption of a post.",
++  "kuraka.socialMentionInComment": "Mentioned in a comment on a post.",
++  "kuraka.socialMentionNoReply": "TikTok takes replies under comments only, so a mention in a caption cannot be answered.",
++  "kuraka.socialPrivateReply": "Reply privately",
++  "kuraka.socialPrivateReplyHelp": "The person who commented gets it as a direct message. A comment takes one private reply, within 7 days.",
++  "kuraka.socialPrivateReplySend": "Send privately",
++  "kuraka.socialPrivateReplyCount": "{count} of {max} bytes. Accents and emoji take more than one.",
++  "kuraka.socialPrivateReplySent": "Private reply sent on {date}.",
++  "kuraka.socialPrivateReplyAlreadySent": "This comment already got its private reply, from here, another app or an automation.",
++  "kuraka.socialPrivateReplyExpired": "This comment is more than 7 days old, so it no longer takes a private reply.",
++  "kuraka.socialPrivateReplyMessagesOff": "This account cannot send messages. Its owner must allow access to messages, or connect it again with that permission.",
++  "kuraka.socialPrivateReplyUnsupported": "Only comments on Instagram and Facebook can be answered privately.",
++  "kuraka.socialPrivateReplyLength": "Write a message of up to 1,000 bytes. Accents and emoji take more than one.",
+   "kuraka.socialDeletedText": "This message was deleted on the network.",
+   "kuraka.socialDeletedBadge": "Deleted on the network",
+   "kuraka.socialWindowClosedBadge": "Reply time ended",
+@@ -1738,6 +1752,7 @@
+   "kuraka.inboxKind_messenger": "Facebook messages",
+   "kuraka.inboxKind_instagram": "Instagram messages",
+   "kuraka.inboxKind_comment": "Comments",
++  "kuraka.inboxKind_mention": "Mentions",
+   "kuraka.inboxKind_review": "Reviews",
+   "kuraka.inboxKind_dm": "Direct messages",
+   "kuraka.socialEdited": "Edited",
+diff --git a/i18n/es-ES.json b/i18n/es-ES.json
+index 1e7dc83a..1872b27e 100644
+--- a/i18n/es-ES.json
++++ b/i18n/es-ES.json
+@@ -928,6 +928,20 @@
+   "kuraka.socialKindComment": "Comentarios",
+   "kuraka.socialKindReview": "Reseña",
+   "kuraka.socialKindDM": "Mensajes directos",
++  "kuraka.socialKindMention": "Mención",
++  "kuraka.socialMentionInCaption": "Mención en la descripción de una publicación.",
++  "kuraka.socialMentionInComment": "Mención en un comentario de una publicación.",
++  "kuraka.socialMentionNoReply": "TikTok solo acepta respuestas debajo de comentarios, así que una mención en la descripción no se puede responder.",
++  "kuraka.socialPrivateReply": "Responder en privado",
++  "kuraka.socialPrivateReplyHelp": "A quien comentó le llega como mensaje directo. Un comentario admite una sola respuesta privada, dentro de 7 días.",
++  "kuraka.socialPrivateReplySend": "Enviar en privado",
++  "kuraka.socialPrivateReplyCount": "{count} de {max} bytes. Las tildes y los emojis ocupan más de uno.",
++  "kuraka.socialPrivateReplySent": "Respuesta privada enviada el {date}.",
++  "kuraka.socialPrivateReplyAlreadySent": "Este comentario ya recibió su respuesta privada, desde aquí, otra app o una automatización.",
++  "kuraka.socialPrivateReplyExpired": "Este comentario tiene más de 7 días, así que ya no admite una respuesta privada.",
++  "kuraka.socialPrivateReplyMessagesOff": "Esta cuenta no puede enviar mensajes. Su dueño debe permitir el acceso a mensajes o volver a conectarla con ese permiso.",
++  "kuraka.socialPrivateReplyUnsupported": "Solo se puede responder en privado a comentarios de Instagram y Facebook.",
++  "kuraka.socialPrivateReplyLength": "Escribe un mensaje de hasta 1000 bytes. Las tildes y los emojis ocupan más de uno.",
+   "kuraka.socialDeletedText": "Este mensaje se eliminó en la red.",
+   "kuraka.socialDeletedBadge": "Eliminado en la red",
+   "kuraka.socialWindowClosedBadge": "Se acabó el tiempo para responder",
+@@ -979,6 +993,7 @@
+   "kuraka.inboxKind_messenger": "Mensajes de Facebook",
+   "kuraka.inboxKind_instagram": "Mensajes de Instagram",
+   "kuraka.inboxKind_comment": "Comentarios",
++  "kuraka.inboxKind_mention": "Menciones",
+   "kuraka.inboxKind_review": "Reseñas",
+   "kuraka.inboxKind_dm": "Mensajes directos",
+   "kuraka.socialEdited": "Editado",
+diff --git a/internal/inbox/channel/social/social.go b/internal/inbox/channel/social/social.go
+index 1948029f..a0e09096 100644
+--- a/internal/inbox/channel/social/social.go
++++ b/internal/inbox/channel/social/social.go
+@@ -1,4 +1,4 @@
+-// Package social implements Kuraka's social inboxes: the comments, reviews and
++// Package social implements Kuraka's social inboxes: the comments, mentions, reviews and
+ // Bluesky messages of one Rizamo account. Messages arrive on the social webhook;
+ // replies and moderation go to Kuraka's relay, which passes them to Rizamo.
+ package social
+@@ -40,7 +40,7 @@ var RelayURL = ""
+ 
+ var (
+ 	Networks = []string{"instagram", "facebook", "threads", "linkedin", "tiktok", "youtube", "google", "bluesky", "telegram"}
+-	Kinds    = []string{"comment", "review", "dm"}
++	Kinds    = []string{"comment", "review", "dm", "mention"}
+ 
+ 	provisionID = regexp.MustCompile(`^rzi_[a-z0-9]{1,64}$`)
+ 	accountID   = regexp.MustCompile(`^acc_[A-Za-z0-9_-]{1,96}$`)
+@@ -107,6 +107,11 @@ func (c Config) Verify(timestamp, delivery, signature string, body []byte, now t
+ 	return hmac.Equal(got, mac.Sum(nil))
+ }
+ 
++// PrivateReplies reports whether the inbox's threads take a private reply.
++func (c Config) PrivateReplies() bool {
++	return c.Kind == "comment" && (c.Network == "instagram" || c.Network == "facebook")
++}
++
+ // Person is an author or a thread's contact.
+ type Person struct {
+ 	Name      string `json:"name"`
+@@ -268,6 +273,25 @@ func (s *Social) Delete(ctx context.Context, threadID, messageID string) (thread
+ 	return out.ThreadDeleted, err
+ }
+ 
++// PrivateReply is when a comment got its private reply, and the direct message
++// thread it went to.
++type PrivateReply struct {
++	At       string  `json:"at"`
++	ThreadID *string `json:"thread_id"`
++}
++
++// PrivateReply answers a comment with a direct message. The key is of the
++// thread and the text, so asking again after a lost answer sends nothing twice.
++func (s *Social) PrivateReply(ctx context.Context, threadID, text string) (PrivateReply, error) {
++	sum := sha256.Sum256([]byte(threadID + "\x00" + text))
++	var out struct {
++		PrivateReply PrivateReply `json:"private_reply"`
++	}
++	err := s.call(ctx, http.MethodPost, "/threads/"+url.PathEscape(threadID)+"/private-reply",
++		map[string]string{"text": text, "idempotency_key": "private:" + hex.EncodeToString(sum[:])}, &out)
++	return out.PrivateReply, err
++}
++
+ func (s *Social) call(ctx context.Context, method, path string, in, out any) error {
+ 	if RelayURL == "" {
+ 		return &RelayError{Status: 502, Code: "rizamo_error", Message: "social relay is not configured"}
+diff --git a/internal/inbox/channel/social/social_test.go b/internal/inbox/channel/social/social_test.go
+index 4a02b3af..7e1c19cc 100644
+--- a/internal/inbox/channel/social/social_test.go
++++ b/internal/inbox/channel/social/social_test.go
+@@ -5,6 +5,7 @@ import (
+ 	"crypto/sha256"
+ 	"encoding/hex"
+ 	"encoding/json"
++	"errors"
+ 	"io"
+ 	"net/http"
+ 	"net/http/httptest"
+@@ -32,7 +33,7 @@ func TestConfig(t *testing.T) {
+ 	}
+ 	for _, bad := range []func(*Config){
+ 		func(c *Config) { c.Provider = "meta" }, func(c *Config) { c.ProvisionID = "x" }, func(c *Config) { c.AccountID = "1" },
+-		func(c *Config) { c.Network = "x" }, func(c *Config) { c.Kind = "mention" }, func(c *Config) { c.RelayToken = "short" },
++		func(c *Config) { c.Network = "x" }, func(c *Config) { c.Kind = "story" }, func(c *Config) { c.RelayToken = "short" },
+ 	} {
+ 		c := config()
+ 		bad(&c)
+@@ -101,3 +102,52 @@ func TestSend(t *testing.T) {
+ 		t.Fatal("sent without a thread")
+ 	}
+ }
++
++func TestPrivateReply(t *testing.T) {
++	var keys []string
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		var in map[string]string
++		_ = json.NewDecoder(r.Body).Decode(&in)
++		if r.Method != http.MethodPost || r.URL.Path != "/threads/thr_1/private-reply" || in["idempotency_key"] == "" {
++			w.WriteHeader(404)
++			return
++		}
++		keys = append(keys, in["idempotency_key"])
++		if in["text"] == "again" {
++			w.WriteHeader(409)
++			_, _ = w.Write([]byte(`{"error":{"code":"private_reply_sent"}}`))
++			return
++		}
++		_, _ = w.Write([]byte(`{"private_reply":{"at":"2026-12-16T10:00:00Z","thread_id":"thr_dm"}}`))
++	}))
++	defer srv.Close()
++	RelayURL = srv.URL
++	defer func() { RelayURL = "" }()
++	s, err := New(1, "x", config(), nil, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	for range 2 {
++		out, err := s.PrivateReply(t.Context(), "thr_1", "Hola")
++		if err != nil || out.At != "2026-12-16T10:00:00Z" || out.ThreadID == nil || *out.ThreadID != "thr_dm" {
++			t.Fatalf("private reply: %+v %v", out, err)
++		}
++	}
++	_, err = s.PrivateReply(t.Context(), "thr_1", "again")
++	var re *RelayError
++	if !errors.As(err, &re) || re.Code != "private_reply_sent" {
++		t.Fatalf("refusal: %v", err)
++	}
++	if keys[0] != keys[1] || keys[0] == keys[2] {
++		t.Fatalf("keys: %v", keys)
++	}
++}
++
++func TestPrivateReplies(t *testing.T) {
++	for kindNetwork, want := range map[[2]string]bool{{"comment", "instagram"}: true, {"comment", "facebook"}: true,
++		{"comment", "tiktok"}: false, {"mention", "instagram"}: false, {"review", "google"}: false, {"dm", "bluesky"}: false} {
++		if got := (Config{Kind: kindNetwork[0], Network: kindNetwork[1]}).PrivateReplies(); got != want {
++			t.Fatalf("%v: %v", kindNetwork, got)
++		}
++	}
++}

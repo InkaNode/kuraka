@@ -44,3 +44,4 @@ feat-inboxes-social-inboxes-for-Rizamo-comments-reviews-and.patch
 feat-inboxes-searchable-inbox-switcher-with-several-inboxes.patch
 fix-statuses-status-icon-takes-the-text-colour-on-the-status.patch
 feat-inboxes-signatures-by-conversation-tag.patch
+feat-inboxes-Rizamo-mentions-and-private-replies.patch
