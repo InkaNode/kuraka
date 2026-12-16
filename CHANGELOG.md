@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - **Stalwart 1.3**: **System > Updates** offers Stalwart 1.3.x. It asks to update the web interface to 2.3 first, as Stalwart's upgrade notes require, and restarts Stalwart once with the new role permissions.
+- **Webmail**: Stalwart WebUI 2.3.1, with Kuraka's views menu and Spanish translation.
 
 ### Fixed
 
