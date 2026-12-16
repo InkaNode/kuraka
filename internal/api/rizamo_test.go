@@ -148,6 +148,13 @@ func (f *fakeRizamo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		default:
 			writeJSON(w, 200, map[string]any{"id": id, "direction": "in", "hidden": in["hidden"] == true, "liked": in["liked"]})
 		}
+	case r.Method == "POST" && strings.HasPrefix(path, "/inbox/threads/") && strings.HasSuffix(path, "/private-reply"):
+		f.moderated = append(f.moderated, r.Method+" "+path+" "+r.Header.Get("Idempotency-Key"))
+		if in["text"] == "refuse" {
+			fail(409, "Refused")
+			return
+		}
+		writeJSON(w, 201, map[string]any{"id": "msg_dm", "threadId": "thr_dm", "at": "2026-12-16T10:00:00Z"})
 	case r.Method == "POST" && strings.HasPrefix(path, "/inbox/threads/"):
 		f.moderated = append(f.moderated, r.Method+" "+path+" "+r.Header.Get("Idempotency-Key"))
 		text := in["text"].(string)

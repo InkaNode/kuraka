@@ -211,6 +211,17 @@ func TestClientWritesAndErrors(t *testing.T) {
 				t.Fatalf("unexpected body: %+v", body)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": "msg_1", "liked": false})
+		case r.Method == http.MethodPost && r.URL.Path == "/inbox/threads/thr_1/private-reply":
+			if r.Header.Get("Idempotency-Key") != "idem-3" {
+				t.Fatalf("Idempotency-Key = %q", r.Header.Get("Idempotency-Key"))
+			}
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if len(body) != 1 || body["text"] != "in private" {
+				t.Fatalf("unexpected body: %+v", body)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "msg_3", "threadId": "thr_dm", "at": "2026-11-06T10:21:00Z"})
 		case r.URL.Path == "/inbox/threads/thr_429/messages":
 			w.Header().Set("Retry-After", "12")
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -243,9 +254,30 @@ func TestClientWritesAndErrors(t *testing.T) {
 		t.Fatalf("unlike = %+v, err = %v", unliked, err)
 	}
 
+	private, err := c.PrivateReply(ctx, "thr_1", "in private", "idem-3")
+	if err != nil || private.ID != "msg_3" || private.ThreadID != "thr_dm" || private.At != "2026-11-06T10:21:00Z" {
+		t.Fatalf("private reply = %+v, err = %v", private, err)
+	}
+
 	_, err = c.Reply(ctx, "thr_429", "hi")
 	var ae *APIError
 	if !errors.As(err, &ae) || ae.Status != 429 || ae.Code != "rate_limited" || ae.RetryAfter != 12*time.Second {
 		t.Fatalf("expected 429 APIError with RetryAfter=12s, got %v", err)
+	}
+}
+
+func TestThreadMentionAndPrivateReply(t *testing.T) {
+	var threads []Thread
+	raw := `[{"kind":"mention","mention":{"in":"comment","url":"https://ig.example/p/2"},"privateReply":null},
+		{"kind":"mention","mention":{"in":"caption","url":null}},
+		{"kind":"comment","mention":null,"privateReply":{"at":"2026-11-06T10:21:00Z","threadId":"thr_dm"}},
+		{"kind":"comment","privateReply":{"at":"2026-11-06T10:21:00Z","threadId":null}}]`
+	if err := json.Unmarshal([]byte(raw), &threads); err != nil {
+		t.Fatal(err)
+	}
+	if *threads[0].Mention != (ThreadMention{In: "comment", URL: "https://ig.example/p/2"}) || threads[0].PrivateReply != nil ||
+		*threads[1].Mention != (ThreadMention{In: "caption"}) || threads[2].Mention != nil ||
+		*threads[2].PrivateReply != (ThreadPrivateReply{At: "2026-11-06T10:21:00Z", ThreadID: "thr_dm"}) || threads[3].PrivateReply.ThreadID != "" {
+		t.Fatalf("threads: %+v", threads)
 	}
 }

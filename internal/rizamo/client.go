@@ -110,6 +110,18 @@ type Review struct {
 	Reply  *ReviewReply  `json:"reply"`
 }
 
+// ThreadMention is where another account's post mentions the account.
+type ThreadMention struct {
+	In  string `json:"in"`  // caption or comment
+	URL string `json:"url"` // the post on the network, "" when unknown
+}
+
+// ThreadPrivateReply says a comment got its one private reply, and in which dm thread.
+type ThreadPrivateReply struct {
+	At       string `json:"at"`
+	ThreadID string `json:"threadId"`
+}
+
 type Thread struct {
 	ID                string   `json:"id"`
 	ProfileID         string   `json:"profileId"`
@@ -127,6 +139,9 @@ type Thread struct {
 	Assignee          *Actor   `json:"assignee"`
 	Sentiment         string   `json:"sentiment"`
 	ReplyWindowEndsAt string   `json:"replyWindowEndsAt"`
+
+	Mention      *ThreadMention      `json:"mention"`
+	PrivateReply *ThreadPrivateReply `json:"privateReply"`
 }
 
 type Attachment struct {
@@ -378,6 +393,15 @@ func (c *Client) ReplyWithOptions(ctx context.Context, threadID, text, retryOf, 
 	}
 	var out Message
 	err := c.doWithHeaders(ctx, http.MethodPost, "/inbox/threads/"+url.PathEscape(threadID)+"/messages", idempotencyHeaders(idempotencyKey), body, &out)
+	return out, err
+}
+
+// PrivateReply answers a comment thread's first comment with a direct message.
+// The message it returns is in the dm thread.
+func (c *Client) PrivateReply(ctx context.Context, threadID, text, idempotencyKey string) (Message, error) {
+	var out Message
+	path := "/inbox/threads/" + url.PathEscape(threadID) + "/private-reply"
+	err := c.doWithHeaders(ctx, http.MethodPost, path, idempotencyHeaders(idempotencyKey), map[string]string{"text": text}, &out)
 	return out, err
 }
 

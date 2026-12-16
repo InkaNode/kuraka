@@ -85,7 +85,8 @@ func (s *Server) socialEnvelope(ctx context.Context, c *rizamo.Client, acc store
 		detail, err := c.GetThread(ctx, threadID, socialPageSize, before)
 		if ae, ok := errors.AsType[*rizamo.APIError](err); ok && ae.Status == http.StatusNotFound && page == 0 {
 			env["thread"] = map[string]any{"id": threadID, "root_message_id": "", "post_id": nil, "network_post_id": nil,
-				"reply_window_ends_at": nil, "contact": nil, "post": nil, "review": nil, "deleted": true}
+				"reply_window_ends_at": nil, "contact": nil, "post": nil, "review": nil, "mention": nil, "private_reply": nil,
+				"deleted": true}
 			env["messages"] = []any{}
 			return env, nil
 		}
@@ -101,7 +102,7 @@ func (s *Server) socialEnvelope(ctx context.Context, c *rizamo.Client, acc store
 			break
 		}
 		found := slices.ContainsFunc(messages, func(m rizamo.Message) bool { return m.ID == messageID })
-		if found && (kind != "comment" || slices.ContainsFunc(messages, func(m rizamo.Message) bool { return m.First })) {
+		if found && (kind != "comment" && kind != "mention" || slices.ContainsFunc(messages, func(m rizamo.Message) bool { return m.First })) {
 			break
 		}
 	}
@@ -137,13 +138,20 @@ func (s *Server) socialEnvelope(ctx context.Context, c *rizamo.Client, acc store
 		}
 		review = map[string]any{"rating": rating, "location": acc.Name, "state": state, "updated_at": thread.LastMessageAt}
 	}
+	var mention, privateReply any
+	if m := thread.Mention; m != nil {
+		mention = map[string]any{"in": m.In, "url": nullable(m.URL)}
+	}
+	if p := thread.PrivateReply; p != nil {
+		privateReply = map[string]any{"at": p.At, "thread_id": nullable(p.ThreadID)}
+	}
 	var contact any
 	if thread.Contact != nil {
 		contact = socialPerson(thread.Contact)
 	}
 	env["thread"] = map[string]any{"id": thread.ID, "root_message_id": root, "post_id": nullable(thread.PostID),
 		"network_post_id": nullable(thread.NetworkPostID), "reply_window_ends_at": nullable(thread.ReplyWindowEndsAt),
-		"contact": contact, "post": post, "review": review, "deleted": false}
+		"contact": contact, "post": post, "review": review, "mention": mention, "private_reply": privateReply, "deleted": false}
 	list := make([]any, 0, len(messages))
 	for _, m := range messages {
 		list = append(list, socialMessage(m, thread.Contact))
@@ -334,7 +342,8 @@ func relayRizamoError(w http.ResponseWriter, err error) {
 
 // socialRelay serves the replies and moderation of Libredesk's social inboxes,
 // each with its inbox's bearer, and does them through Rizamo:
-// /social-relay/threads/{thread}/messages[/{message}[/like]]. Like /meta it is
+// /social-relay/threads/{thread}/messages[/{message}[/like]] and
+// /social-relay/threads/{thread}/private-reply. Like /meta it is
 // for the private network only.
 func (s *Server) socialRelay(w http.ResponseWriter, r *http.Request) {
 	for _, header := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded"} {
@@ -361,7 +370,8 @@ func (s *Server) socialRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, socialRelayPrefix+"/"), "/")
-	if len(parts) < 3 || len(parts) > 5 || parts[0] != "threads" || parts[1] == "" || parts[2] != "messages" ||
+	private := len(parts) == 3 && parts[2] == "private-reply" && r.Method == http.MethodPost
+	if len(parts) < 3 || len(parts) > 5 || parts[0] != "threads" || parts[1] == "" || parts[2] != "messages" && !private ||
 		len(parts) >= 4 && parts[3] == "" || len(parts) == 5 && parts[4] != "like" {
 		relayError(w, 404, "not_found", "Unsupported request")
 		return
@@ -402,6 +412,14 @@ func (s *Server) socialRelay(w http.ResponseWriter, r *http.Request) {
 	thread := detail.Thread
 	if thread.ID != threadID || thread.AccountID != acc.AccountID || thread.ProfileID != acc.ProfileID || thread.Kind != row.Kind {
 		relayError(w, 404, "not_found", "Not found in this inbox")
+		return
+	}
+	if private {
+		s.socialPrivateReply(w, r, c, acc, row, thread, in.Text, in.IdempotencyKey)
+		return
+	}
+	if thread.Kind == "mention" && len(parts) != 3 {
+		relayError(w, 422, "invalid_input", "A mention is on another account's post: it can only be answered")
 		return
 	}
 	var m rizamo.Message
@@ -451,4 +469,62 @@ func (s *Server) socialRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"message": socialMessage(m, thread.Contact)})
+}
+
+// privateReplyWindow is how long after a comment Meta takes its private reply.
+const privateReplyWindow = 7 * 24 * time.Hour
+
+// socialPrivateReply sends a comment's one private reply. Rizamo's error codes
+// do not tell its refusals apart, so a refused one is explained from the
+// thread, the account and the comment as they are.
+func (s *Server) socialPrivateReply(w http.ResponseWriter, r *http.Request, c *rizamo.Client, acc store.RizamoAccount,
+	row store.RizamoInbox, thread rizamo.Thread, text, key string) {
+	ctx := r.Context()
+	sent := func() { relayError(w, 409, "private_reply_sent", "This comment already got its private reply") }
+	switch {
+	case thread.Kind != "comment" || acc.Network != "instagram" && acc.Network != "facebook":
+		relayError(w, 422, "private_reply_unsupported", "Only Instagram and Facebook comments can be answered privately")
+		return
+	case thread.PrivateReply != nil:
+		sent()
+		return
+	case strings.TrimSpace(text) == "" || key == "" || len(key) > 200:
+		relayError(w, 422, "invalid_input", "A private reply needs text and an idempotency key")
+		return
+	case len(text) > 1000:
+		relayError(w, 422, "text_too_long", "A private reply has at most 1000 bytes")
+		return
+	}
+	m, err := c.PrivateReply(ctx, thread.ID, text, key)
+	if err == nil {
+		writeJSON(w, 200, map[string]any{"private_reply": map[string]any{
+			"at": cmp.Or(m.At, s.now().UTC().Format(time.RFC3339)), "thread_id": nullable(m.ThreadID)}})
+		return
+	}
+	s.log.Warn("social private reply failed", "inbox_id", row.ID, "thread_id", thread.ID, "error", err)
+	if ae, ok := errors.AsType[*rizamo.APIError](err); ok && slices.Contains([]int{400, 403, 409, 422}, ae.Status) {
+		detail, readErr := c.GetThread(ctx, thread.ID, socialPageSize, "")
+		if readErr == nil && detail.Thread.PrivateReply != nil {
+			sent()
+			return
+		}
+		if a, err := c.Account(ctx, acc.AccountID); err == nil && (a.MessagesOff || !slices.Contains(a.Capabilities, "messages")) {
+			relayError(w, 422, "messages_off", "The account cannot send messages")
+			return
+		}
+		for page := 1; readErr == nil; page++ {
+			if i := slices.IndexFunc(detail.Messages, func(m rizamo.Message) bool { return m.First }); i >= 0 {
+				if at, err := time.Parse(time.RFC3339, detail.Messages[i].At); err == nil && s.now().Sub(at) > privateReplyWindow {
+					relayError(w, 422, "private_reply_expired", "The comment is more than 7 days old")
+					return
+				}
+				break
+			}
+			if detail.NextCursor == "" || page == socialMaxPages {
+				break
+			}
+			detail, readErr = c.GetThread(ctx, thread.ID, socialPageSize, detail.NextCursor)
+		}
+	}
+	relayRizamoError(w, err)
 }

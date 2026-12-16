@@ -173,7 +173,7 @@ func TestRizamoSocialInboxes(t *testing.T) {
 	if len(list) != 6 || list[0]["id"] != "acc_ig" || list[0]["profile_id"] != nil {
 		t.Fatalf("own accounts: %v", list)
 	}
-	for id, want := range map[string]string{"acc_ig": "comment:true:", "acc_g": "review:true:", "acc_bsky": "comment:true: dm:true:",
+	for id, want := range map[string]string{"acc_ig": "comment:true: mention:false:capability", "acc_g": "review:true:", "acc_bsky": "comment:true: dm:true:",
 		"acc_li": "comment:false:capability", "acc_tg": "comment:false:disconnected", "acc_th": "comment:false:billing"} {
 		if got := socialKindsOf(socialAccountIn(t, list, id)); got != want {
 			t.Fatalf("%s kinds: %q", id, got)
@@ -203,7 +203,8 @@ func TestRizamoSocialInboxes(t *testing.T) {
 
 	// What cannot be made is refused before anything is reserved.
 	assertCode(t, create(ca, base, "acc_ig", "review", ha, 422), "invalid_input")
-	assertCode(t, create(ca, base, "acc_ig", "mention", ha, 422), "invalid_input")
+	assertCode(t, create(ca, base, "acc_ig", "mention", ha, 422), "capability_missing")
+	assertCode(t, create(ca, base, "acc_li", "mention", ha, 422), "invalid_input")
 	assertCode(t, create(ca, base, "acc_li", "comment", ha, 422), "capability_missing")
 	assertCode(t, create(ca, base, "acc_tg", "comment", ha, 422), "account_disconnected")
 	assertCode(t, create(ca, base, "acc_th", "comment", ha, 422), "account_inactive")
@@ -265,9 +266,17 @@ func TestRizamoSocialInboxes(t *testing.T) {
 
 	list = socialList(t, ca.do("GET", base+"/inboxes", nil, 200))
 	ig := socialAccountIn(t, list, "acc_ig")
-	if socialKindsOf(ig) != "comment:false:exists" || len(ig["inboxes"].([]any)) != 1 || ig["meta_inbox"].(map[string]any)["name"] != "IG DM" {
+	if socialKindsOf(ig) != "comment:false:exists mention:false:capability" || len(ig["inboxes"].([]any)) != 1 || ig["meta_inbox"].(map[string]any)["name"] != "IG DM" {
 		t.Fatalf("listed: %v", ig)
 	}
+
+	// Mentions have their own inbox once Rizamo reads them for the account.
+	rz.accounts[0].Capabilities = append(rz.accounts[0].Capabilities, "mentions")
+	mention := object(t, create(ca, base, "acc_ig", "mention", ha, 201))
+	if mention["kind"] != "mention" || mention["status"] != "active" {
+		t.Fatalf("mention inbox: %v", mention)
+	}
+	ca.do("DELETE", fmt.Sprintf("%s/inboxes/%v", base, mention["id"]), nil, 204)
 
 	// An account Rizamo lost still shows its inboxes.
 	rz.accounts = slices.DeleteFunc(rz.accounts, func(a rizamo.Account) bool { return a.ID == "acc_g" })
@@ -571,6 +580,78 @@ func TestRizamoSocialDelivery(t *testing.T) {
 	if err := h.st.ActivateRizamoInbox(ctx, int64(comments["id"].(float64)), int64(comments["inbox_id"].(float64))); err != nil {
 		t.Fatal(err)
 	}
+
+	// A comment is answered privately once; a refusal says why.
+	private := map[string]any{"text": "Te escribo", "idempotency_key": "p-1"}
+	if out := relay("POST", "/threads/thr_c/private-reply", commentToken, private, 200); out["private_reply"].(map[string]any)["thread_id"] != "thr_dm" ||
+		rz.moderated[len(rz.moderated)-1] != "POST /inbox/threads/thr_c/private-reply p-1" {
+		t.Fatalf("private reply: %v %v", out, rz.moderated)
+	}
+	if code(relay("POST", "/threads/thr_r/private-reply", reviewToken, private, 422)) != "private_reply_unsupported" ||
+		code(relay("POST", "/threads/thr_c/private-reply", commentToken, map[string]any{"text": strings.Repeat("ñ", 501), "idempotency_key": "k"}, 422)) != "text_too_long" {
+		t.Fatal("private reply checks")
+	}
+	refusedPrivate := map[string]any{"text": "refuse", "idempotency_key": "p-2"}
+	rz.accounts[0].Capabilities = []string{"comments", "messages"}
+	rz.accounts[0].MessagesOff = true
+	if code(relay("POST", "/threads/thr_c/private-reply", commentToken, refusedPrivate, 422)) != "messages_off" {
+		t.Fatal("messages off")
+	}
+	rz.accounts[0].MessagesOff = false
+	original := rz.threads["thr_c"]
+	old := original
+	old.Messages = []rizamo.Message{{ID: "msg_root", Direction: "in", First: true, At: at(-8 * 24 * time.Hour)}}
+	rz.threads["thr_c"] = old
+	if code(relay("POST", "/threads/thr_c/private-reply", commentToken, refusedPrivate, 422)) != "private_reply_expired" {
+		t.Fatal("expired")
+	}
+	old.Thread.PrivateReply = &rizamo.ThreadPrivateReply{At: at(0), ThreadID: "thr_dm"}
+	rz.threads["thr_c"] = old
+	if code(relay("POST", "/threads/thr_c/private-reply", commentToken, private, 409)) != "private_reply_sent" {
+		t.Fatal("already sent")
+	}
+	rz.threads["thr_c"] = original
+
+	// Mentions, from the webhook and from recovered events, go to the mention
+	// inbox, which answers them and does nothing else.
+	rz.accounts[0].Capabilities = []string{"comments", "mentions"}
+	mentions := object(t, h.root.do("POST", base, map[string]any{"account_id": "acc_ig", "kind": "mention", "helpdesk_id": ha, "name": "IG mentions"}, 201))
+	rz.threads["thr_m"] = rizamo.ThreadDetail{Thread: rizamo.Thread{ID: "thr_m", ProfileID: "prof_a", AccountID: "acc_ig", Network: "instagram", Kind: "mention",
+		Mention: &rizamo.ThreadMention{In: "caption", URL: "https://instagram.test/p/9"}},
+		Messages: []rizamo.Message{{ID: "msg_m", Direction: "in", Text: "Con @ig", First: true}}}
+	before := len(calls)
+	hook("ev_m", `{"type":"message.received","data":{"threadId":"thr_m","messageId":"msg_m","kind":"mention","network":"instagram","accountId":"acc_ig"}}`)
+	h.s.deliverRizamo(ctx)
+	if len(calls) != before+1 || calls[before].URL.Path != fmt.Sprintf("/webhooks/social/%v", mentions["inbox_id"]) ||
+		!strings.Contains(string(bodies[before]), `"kind":"mention"`) || !strings.Contains(string(bodies[before]), `"mention":{"in":"caption","url":"https://instagram.test/p/9"}`) {
+		t.Fatalf("mention delivery: %d %s", len(calls), bodies[len(bodies)-1])
+	}
+	rz.activity = []rizamo.ActivityEvent{{ID: "ev_m2", Type: "message.received", At: at(time.Minute),
+		Data: json.RawMessage(`{"threadId":"thr_m","messageId":"msg_m","kind":"mention","network":"instagram","accountId":"acc_ig"}`)}}
+	now = now.Add(2 * time.Minute)
+	h.s.recoverRizamoEvents(ctx)
+	h.s.deliverRizamo(ctx)
+	if len(calls) != before+2 || calls[before+1].URL.Path != calls[before].URL.Path {
+		t.Fatalf("recovered mention: %d", len(calls))
+	}
+	mentionToken := ""
+	for _, m := range hd.social().made {
+		if m.Kind == "mention" {
+			mentionToken = relayToken(m.WebhookSecret)
+		}
+	}
+	relay("POST", "/threads/thr_m/messages", mentionToken, reply, 200)
+	if rz.replies[len(rz.replies)-1] != "thr_m: Gracias" {
+		t.Fatalf("mention reply: %v", rz.replies)
+	}
+	moderated = len(rz.moderated)
+	relay("PATCH", "/threads/thr_m/messages/msg_m", mentionToken, map[string]bool{"hidden": true}, 422)
+	relay("DELETE", "/threads/thr_m/messages/msg_m", mentionToken, nil, 422)
+	relay("POST", "/threads/thr_m/messages/msg_m/like", mentionToken, map[string]any{"liked": true, "idempotency_key": "k"}, 422)
+	if code(relay("POST", "/threads/thr_m/private-reply", mentionToken, private, 422)) != "private_reply_unsupported" || len(rz.moderated) != moderated {
+		t.Fatalf("mention actions: %v", rz.moderated[moderated:])
+	}
+	calls, bodies = calls[:4], bodies[:4]
 
 	// A thread Rizamo no longer has is sent as deleted.
 	delete(rz.threads, "thr_c")
