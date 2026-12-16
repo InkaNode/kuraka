@@ -1,7 +1,7 @@
 package api
 
 // Social inboxes through Rizamo: one Libredesk "social" inbox per account and
-// kind (comments, Google reviews, Bluesky messages), beside the Instagram and
+// kind (comments, mentions, Google reviews, Bluesky messages), beside the Instagram and
 // Messenger DM inboxes of rizamo.go.
 
 import (
@@ -30,7 +30,9 @@ var connectNetworks = []string{"facebook", "instagram", "tiktok", "threads", "yo
 
 var commentNetworks = []string{"instagram", "facebook", "threads", "linkedin", "tiktok", "youtube", "bluesky", "telegram"}
 
-var socialKinds = []string{"comment", "review", "dm"}
+var mentionNetworks = []string{"instagram", "facebook", "tiktok"}
+
+var socialKinds = []string{"comment", "review", "dm", "mention"}
 
 var rizamoConnectOff = &apiError{status: 403, code: "rizamo_connect_off",
 	message: "Only the platform administrator connects new accounts for this tenant"}
@@ -117,6 +119,8 @@ func socialCapability(network, kind string) string {
 		return "reviews"
 	case kind == "dm" && network == "bluesky":
 		return "messages"
+	case kind == "mention" && slices.Contains(mentionNetworks, network):
+		return "mentions"
 	}
 	return ""
 }
