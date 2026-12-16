@@ -68,7 +68,20 @@ You need a VPS with 2 GB of RAM or more, Docker with Compose, ports 25, 80, 443,
 
 ## Versions
 
-### 0.6.1 (2026-12-15, current)
+### 0.6.2 (2026-12-16, current)
+
+This release brings Rizamo mentions to the helpdesk and private replies to comments.
+
+#### Libredesk patches
+
+- `social` inboxes for mentions, with where the mention is and a link to the post, and **Reply privately** on Instagram and Facebook comments, once per comment.
+
+#### Kuraka
+
+- Offer a **Mentions** inbox on the domain page for Instagram, Facebook and TikTok accounts whose mentions Rizamo reads.
+- Relay private replies to Rizamo and explain why one is refused: already sent, past 7 days, or the account cannot send messages.
+
+### 0.6.1 (2026-12-15)
 
 This release adds signatures by tag and supports Stalwart 1.3.
 

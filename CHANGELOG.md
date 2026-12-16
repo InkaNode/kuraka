@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.2] - 2026-12-16
+
+### Added
+
+- **Mentions**: through Rizamo, posts and comments by other accounts that mention an Instagram, Facebook or TikTok account reach the helpdesk. On the domain page, **Comments, reviews and Bluesky** gives the account a **Mentions** inbox when Rizamo reads its mentions. Agents see whether the caption or a comment mentions the account, with a link to the post, and reply with a public comment. Hiding, liking and deleting are not offered, since the post belongs to another account, and a mention in a TikTok video's caption cannot be answered. Rizamo reads Instagram mentions through Facebook login; on TikTok the account has to log in again once in Rizamo to grant the new permission. Facebook Page mentions come when Rizamo adds them.
+- **Private reply to a comment**: on Instagram and Facebook comment conversations, **Reply privately** sends the person who wrote the comment one direct message, as Meta allows: one per comment, within 7 days of it. The conversation then shows when it went, and the message arrives in the account's messages.
+
 ## [0.6.1] - 2026-12-15
 
 ### Added
