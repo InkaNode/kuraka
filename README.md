@@ -361,4 +361,4 @@ See [CHANGELOG.md](CHANGELOG.md) for full details.
 
 [AGPL-3.0](LICENSE). Copyright © 2026 InkaNode. Not affiliated with Stalwart Labs or Libredesk.
 
-<p align="center"><sub>Powered by InkaNode</sub></p>
+<p align="center"><a href="https://inkanode.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/inkanode/.github/main/brand/powered-by-dark.svg"><img src="https://raw.githubusercontent.com/inkanode/.github/main/brand/powered-by-light.svg" width="184" height="40" alt="Powered by InkaNode"></picture></a></p>
